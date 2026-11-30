@@ -1,0 +1,115 @@
+//! The camera's field of view (src/fov.rs): what is written, and what is
+//! given back when the setting goes to 0.
+
+use crate::fov::{Fov, MAX_DEG, MIN_DEG, target};
+
+const CAM: u32 = 0x1234_5000;
+/// About 90 degrees, as a client might hold it.
+const CLIENT: f32 = 1.570_796_3;
+
+fn deg(r: f32) -> f32 {
+    r.to_degrees()
+}
+
+#[test]
+fn zero_negative_and_nan_leave_the_client_alone() {
+    assert_eq!(target(0.0), None);
+    assert_eq!(target(-30.0), None);
+    assert_eq!(target(f32::NAN), None);
+}
+
+#[test]
+fn a_setting_is_clamped_to_the_range_in_radians() {
+    assert_eq!(target(90.0), Some(90f32.to_radians()));
+    assert_eq!(target(1.0), Some(MIN_DEG.to_radians()));
+    assert_eq!(target(400.0), Some(MAX_DEG.to_radians()));
+    assert_eq!(target(f32::INFINITY), Some(MAX_DEG.to_radians()));
+}
+
+#[test]
+fn off_from_the_start_never_writes() {
+    let mut f = Fov::new();
+    for _ in 0..3 {
+        assert_eq!(f.step(CAM, CLIENT, 0.0), None);
+    }
+    assert!(!f.holds_ours());
+}
+
+#[test]
+fn on_writes_once_then_holds() {
+    let mut f = Fov::new();
+    let want = 110f32.to_radians();
+    assert_eq!(f.step(CAM, CLIENT, 110.0), Some(want));
+    // The camera now holds ours: nothing more to write.
+    assert_eq!(f.step(CAM, want, 110.0), None);
+    assert_eq!(f.step(CAM, want, 110.0), None);
+    assert_eq!(f.original(), CLIENT);
+}
+
+#[test]
+fn already_holding_the_value_needs_no_write() {
+    let mut f = Fov::new();
+    let want = 90f32.to_radians();
+    assert_eq!(f.step(CAM, want, 90.0), None);
+}
+
+#[test]
+fn going_to_zero_gives_back_the_clients_value() {
+    let mut f = Fov::new();
+    let want = 100f32.to_radians();
+    f.step(CAM, CLIENT, 100.0);
+    assert_eq!(f.step(CAM, want, 0.0), Some(CLIENT));
+    // Given back once; after that, off again.
+    assert_eq!(f.step(CAM, CLIENT, 0.0), None);
+    assert!(!f.holds_ours());
+}
+
+#[test]
+fn a_change_of_setting_writes_the_new_value() {
+    let mut f = Fov::new();
+    f.step(CAM, CLIENT, 100.0);
+    let got = f.step(CAM, 100f32.to_radians(), 120.0).map(deg);
+    assert!((got.unwrap() - 120.0).abs() < 1e-3);
+    // The client's own is still the one to give back.
+    assert_eq!(f.original(), CLIENT);
+}
+
+#[test]
+fn a_value_put_there_by_someone_else_is_overwritten_but_kept() {
+    let mut f = Fov::new();
+    let want = 100f32.to_radians();
+    f.step(CAM, CLIENT, 100.0);
+    // The client (or another tool) sets 1.2 rad: ours goes back on, and
+    // 1.2 becomes what is given back at 0.
+    assert_eq!(f.step(CAM, 1.2, 100.0), Some(want));
+    assert_eq!(f.step(CAM, want, 0.0), Some(1.2));
+}
+
+#[test]
+fn off_never_overwrites_a_value_that_is_not_ours() {
+    let mut f = Fov::new();
+    f.step(CAM, CLIENT, 100.0);
+    // Someone else wrote 1.2 since: turning off leaves it there.
+    assert_eq!(f.step(CAM, 1.2, 0.0), None);
+}
+
+#[test]
+fn a_new_camera_starts_from_its_own_value() {
+    let mut f = Fov::new();
+    let want = 100f32.to_radians();
+    f.step(CAM, CLIENT, 100.0);
+    // A loading screen: a camera at another address, with 1.4 rad.
+    assert_eq!(f.step(CAM + 0x100, 1.4, 100.0), Some(want));
+    assert_eq!(f.original(), 1.4);
+    assert_eq!(f.step(CAM + 0x100, want, 0.0), Some(1.4));
+}
+
+#[test]
+fn no_camera_forgets_everything() {
+    let mut f = Fov::new();
+    f.step(CAM, CLIENT, 100.0);
+    assert_eq!(f.step(0, 0.0, 100.0), None);
+    assert!(!f.holds_ours());
+    // Back on the same address, it is a new camera: nothing to give back.
+    assert_eq!(f.step(CAM, CLIENT, 0.0), None);
+}
