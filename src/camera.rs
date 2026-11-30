@@ -130,13 +130,19 @@ pub fn tick() {
     // A value the client would not draw with is not a field of view: the
     // address is not a camera after all. Leave it and say so, once.
     if held.is_nan() || held <= 0.0 || held > CLIENT_MAX {
-        once(&NOT_A_FOV, &format!("fov: camera holds {held}, not a field of view; left alone"));
+        once(
+            &NOT_A_FOV,
+            &format!("fov: camera holds {held}, not a field of view; left alone"),
+        );
         return;
     }
     let first = !s.holds_ours();
     if let Some(r) = s.step(camera, held, setting) {
         if !write(camera, r) {
-            once(&WRITE_FAILED, &format!("fov: write to camera {camera:#x} failed"));
+            once(
+                &WRITE_FAILED,
+                &format!("fov: write to camera {camera:#x} failed"),
+            );
             s.step(0, 0.0, setting);
         } else {
             let n = WRITES.fetch_add(1, Relaxed) + 1;
