@@ -4,8 +4,8 @@
 use crate::fov::{Fov, MAX_DEG, MIN_DEG, target};
 
 const CAM: u32 = 0x1234_5000;
-/// About 90 degrees, as a client might hold it.
-const CLIENT: f32 = 1.570_796_3;
+/// 90 degrees, as a client might hold it.
+const CLIENT: f32 = std::f32::consts::FRAC_PI_2;
 
 fn deg(r: f32) -> f32 {
     r.to_degrees()

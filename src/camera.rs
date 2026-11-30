@@ -20,7 +20,7 @@
 //! With `fov` at 0 (the default) nothing is read or written at all.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 
 use crate::fov::{self, Fov};
@@ -95,6 +95,7 @@ fn write(camera: u32, radians: f32) -> bool {
     ok != 0 && put == 4
 }
 
+static WRITES: AtomicU64 = AtomicU64::new(0);
 static NOT_A_FOV: AtomicBool = AtomicBool::new(false);
 static WRITE_FAILED: AtomicBool = AtomicBool::new(false);
 
@@ -137,12 +138,19 @@ pub fn tick() {
         if !write(camera, r) {
             once(&WRITE_FAILED, &format!("fov: write to camera {camera:#x} failed"));
             s.step(0, 0.0, setting);
-        } else if first || fov::target(setting).is_none() {
-            log(&format!(
-                "fov: camera {camera:#x}, {:.1} degrees (the client's {:.1})",
-                r.to_degrees(),
-                s.original().to_degrees()
-            ));
+        } else {
+            let n = WRITES.fetch_add(1, Relaxed) + 1;
+            if first || fov::target(setting).is_none() {
+                log(&format!(
+                    "fov: camera {camera:#x}, {:.1} degrees (the client's {:.1})",
+                    r.to_degrees(),
+                    s.original().to_degrees()
+                ));
+            } else if n.is_power_of_two() {
+                // A client that put its own back every frame would show
+                // here as a run of doublings.
+                log(&format!("fov: {n} writes so far"));
+            }
         }
     }
 }
