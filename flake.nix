@@ -176,6 +176,7 @@
           ./src/atlas.rs
           ./src/glyph.rs
           ./src/coverage.rs
+          ./src/fov.rs
           ./src/union.rs
           ./src/record.rs
           ./src/ports.rs

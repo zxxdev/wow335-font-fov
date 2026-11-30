@@ -4,6 +4,8 @@
 mod atlas;
 #[path = "../src/coverage.rs"]
 mod coverage;
+#[path = "../src/fov.rs"]
+mod fov;
 #[path = "../src/glyph.rs"]
 mod glyph;
 #[path = "../src/ports.rs"]
@@ -20,6 +22,9 @@ mod shapes;
 
 #[cfg(test)]
 mod atlas_tests;
+#[cfg(test)]
+#[path = "fov.rs"]
+mod fov_tests;
 #[cfg(test)]
 mod nonzero;
 #[cfg(test)]
