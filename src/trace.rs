@@ -24,7 +24,6 @@ use std::time::Instant;
 
 use crate::{HRESULT, Ptr, dev_orig, log};
 
-const DEV_PRESENT: usize = 17;
 const DEV_CREATE_QUERY: usize = 118;
 
 const Q_ISSUE: usize = 6;
@@ -396,26 +395,16 @@ pub fn device(dev: Ptr) {
     log("trace: on");
 }
 
-pub fn hooks() -> [(usize, usize); 1] {
-    [(DEV_PRESENT, present as *const () as usize)]
+/// Present's hook (lib.rs), before the real Present: the frame ends.
+pub fn before_present() {
+    if enabled() {
+        state().lock().unwrap().end_frame();
+    }
 }
 
-unsafe extern "system" fn present(
-    dev: Ptr,
-    src: *const c_void,
-    dst: *const c_void,
-    wnd: Ptr,
-    dirty: *const c_void,
-) -> HRESULT {
-    let f: unsafe extern "system" fn(
-        Ptr,
-        *const c_void,
-        *const c_void,
-        Ptr,
-        *const c_void,
-    ) -> HRESULT = unsafe { std::mem::transmute(dev_orig(DEV_PRESENT)) };
-    state().lock().unwrap().end_frame();
-    let r = unsafe { f(dev, src, dst, wnd, dirty) };
-    state().lock().unwrap().after_present();
-    r
+/// Present's hook, after the real Present.
+pub fn after_present() {
+    if enabled() {
+        state().lock().unwrap().after_present();
+    }
 }
