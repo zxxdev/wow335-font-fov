@@ -15,7 +15,9 @@
 //! client patched there, and the setting does nothing (one line in the
 //! log). Nothing of the client's runs: two pointers are read and one
 //! float is written, through ReadProcessMemory and WriteProcessMemory on
-//! this process, so an address gone bad is an error, not a crash.
+//! this process, so an unmapped address is an error, not a crash. What
+//! keeps a wrong but mapped one from being written is the check of those
+//! bytes and that the value read is one the client could draw with.
 //!
 //! With `fov` at 0 (the default) nothing is read or written at all.
 
@@ -117,7 +119,7 @@ pub fn tick() {
     let setting = settings::FOV.get();
     let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
     // Off and nothing of ours in the camera: not even a read.
-    if fov::target(setting).is_none() && !s.holds_ours() {
+    if !s.needs_read(setting) {
         return;
     }
     if !known_client() {
@@ -136,14 +138,19 @@ pub fn tick() {
         );
         return;
     }
-    let first = !s.holds_ours();
+    // Said in the log: the first write, the first on a new camera (after a
+    // loading screen) and giving the client's back.
+    let first = !s.holds_ours() || camera != s.camera();
+    let before = s.clone();
     if let Some(r) = s.step(camera, held, setting) {
         if !write(camera, r) {
+            // As if this frame had not happened: the next one asks again,
+            // a value of ours to give back included.
+            *s = before;
             once(
                 &WRITE_FAILED,
                 &format!("fov: write to camera {camera:#x} failed"),
             );
-            s.step(0, 0.0, setting);
         } else {
             let n = WRITES.fetch_add(1, Relaxed) + 1;
             if first || fov::target(setting).is_none() {

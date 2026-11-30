@@ -105,11 +105,60 @@ fn a_new_camera_starts_from_its_own_value() {
 }
 
 #[test]
-fn no_camera_forgets_everything() {
+fn a_new_camera_holding_ours_keeps_the_clients_original() {
     let mut f = Fov::new();
+    let want = 100f32.to_radians();
+    f.step(CAM, CLIENT, 100.0);
+    // The client made the new camera from the old one, ours and all.
+    assert_eq!(f.step(CAM + 0x100, want, 100.0), None);
+    assert_eq!(f.original(), CLIENT);
+    assert_eq!(f.step(CAM + 0x100, want, 0.0), Some(CLIENT));
+}
+
+#[test]
+fn no_camera_for_a_while_keeps_what_to_give_back() {
+    let mut f = Fov::new();
+    let want = 100f32.to_radians();
     f.step(CAM, CLIENT, 100.0);
     assert_eq!(f.step(0, 0.0, 100.0), None);
+    assert_eq!(f.camera(), 0);
+    // It comes back holding ours: at 0 the client's own goes back.
+    assert_eq!(f.step(CAM, want, 0.0), Some(CLIENT));
+}
+
+#[test]
+fn no_camera_then_one_with_its_own_value_writes_nothing_at_zero() {
+    let mut f = Fov::new();
+    f.step(CAM, CLIENT, 100.0);
+    f.step(0, 0.0, 100.0);
+    // A camera with the client's value and the setting off: leave it.
+    assert_eq!(f.step(CAM, 1.4, 0.0), None);
     assert!(!f.holds_ours());
-    // Back on the same address, it is a new camera: nothing to give back.
-    assert_eq!(f.step(CAM, CLIENT, 0.0), None);
+}
+
+#[test]
+fn nothing_is_read_while_off_and_nothing_of_ours_is_out() {
+    let mut f = Fov::new();
+    assert!(!f.needs_read(0.0));
+    assert!(f.needs_read(100.0));
+    f.step(CAM, CLIENT, 100.0);
+    // Off, but ours is still in the camera: it has to be read to give
+    // the client's back.
+    assert!(f.needs_read(0.0));
+    f.step(CAM, 100f32.to_radians(), 0.0);
+    assert!(!f.needs_read(0.0));
+}
+
+#[test]
+fn a_failed_write_undone_is_asked_for_again() {
+    let mut f = Fov::new();
+    let want = 100f32.to_radians();
+    f.step(CAM, CLIENT, 100.0);
+    // Giving back fails: the state from before the step is put back
+    // (camera.rs), so the next frame asks for the same write.
+    let before = f.clone();
+    assert_eq!(f.step(CAM, want, 0.0), Some(CLIENT));
+    f = before;
+    assert!(f.needs_read(0.0));
+    assert_eq!(f.step(CAM, want, 0.0), Some(CLIENT));
 }

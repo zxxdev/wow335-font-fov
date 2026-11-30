@@ -36,19 +36,23 @@ Option 3, with the setting in the existing ini (`fov`, degrees, 0 = off).
 
 ## Consequences
 
-- Nothing of the client's runs and no code is patched; a bad address is
-  an error from the kernel, not a crash. The check of `GetActiveCamera`'s
-  bytes turns the feature off on any other client, or on one patched
-  there.
+- Nothing of the client's runs and no code is patched; an unmapped
+  address is an error from the kernel, not a crash. A wrong but mapped
+  one would be written all the same: what guards against it is the check
+  of `GetActiveCamera`'s bytes, which turns the feature off on any other
+  client or on one patched there, and that the value read must be one
+  the client could draw with (0 to 3.124 rad).
 - The proxy now writes into the client's memory: one float, only while
   `fov` is not 0. The README says so where it talks about bans.
 - The write lands after the frame is drawn, so a change shows one frame
   later. Writing only when the value differs keeps it to one write per
   change, per camera.
 - What decides what to write (`src/fov.rs`) has no Win32 in it, so the
-  host's tests cover the cases: off from the start, a change, the
-  client's value given back, a value put there by another tool, a new
-  camera after a loading screen.
+  host's tests cover the cases: off from the start (not even a read), a
+  change, the client's value given back, a value put there by another
+  tool, a new camera after a loading screen, with the client's value or
+  with ours copied over. A write that fails is undone in the state, so
+  the next frame asks for it again.
 - With another tool setting the same value, the two would fight frame
   by frame; the README says to use one. A client that resets the field
   of view every frame would make the proxy write every frame; the log
