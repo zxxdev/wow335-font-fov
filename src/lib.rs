@@ -10,6 +10,9 @@
 //! no code anywhere is patched. Log: wow-font-d3d9.log next to Wow.exe.
 //! WOW_FONT_D3D9_CURSOR=1 adds the one hook outside Direct3D 9, a window
 //! procedure (cursor).
+//!
+//! `fov` in the ini sets the camera's field of view (camera, fov): the one
+//! write into the client's own memory, a float, and only while it is not 0.
 
 #![allow(non_snake_case)]
 
@@ -17,12 +20,14 @@
 mod atlas;
 mod below;
 mod cache;
+mod camera;
 #[allow(dead_code)]
 mod coverage;
 mod cursor;
 mod draw;
 mod fontfile;
 mod fonts;
+mod fov;
 #[allow(dead_code)]
 mod glyph;
 mod mem;
@@ -530,12 +535,36 @@ const D3D_CREATE_DEVICE: usize = 16;
 /// past a shorter one are never called.
 const D3D_VTABLE: usize = 64;
 
+const DEV_PRESENT: usize = 17;
 const DEV_CREATE_TEXTURE: usize = 23;
 pub(crate) const DEV_CREATE_PIXEL_SHADER: usize = 106;
 const DEV_VTABLE: usize = 256;
 
 pub(crate) fn dev_orig(i: usize) -> usize {
     DEVICE.orig(i)
+}
+
+/// The end of a frame: the camera's field of view for the next (camera),
+/// and the frame's times when tracing (trace).
+unsafe extern "system" fn present(
+    dev: Ptr,
+    src: *const c_void,
+    dst: *const c_void,
+    wnd: Ptr,
+    dirty: *const c_void,
+) -> HRESULT {
+    let f: unsafe extern "system" fn(
+        Ptr,
+        *const c_void,
+        *const c_void,
+        Ptr,
+        *const c_void,
+    ) -> HRESULT = unsafe { std::mem::transmute(dev_orig(DEV_PRESENT)) };
+    camera::tick();
+    trace::before_present();
+    let r = unsafe { f(dev, src, dst, wnd, dirty) };
+    trace::after_present();
+    r
 }
 
 unsafe fn hook_d3d(d3d: Ptr) {
@@ -576,15 +605,14 @@ unsafe extern "system" fn create_device(
 }
 
 unsafe fn hook_device(dev: Ptr) {
-    let traced = if trace::init() {
-        trace::hooks().to_vec()
-    } else {
-        Vec::new()
-    };
+    trace::init();
     let hooks = [
-        [(DEV_CREATE_TEXTURE, create_texture as *const () as usize)].as_slice(),
+        [
+            (DEV_CREATE_TEXTURE, create_texture as *const () as usize),
+            (DEV_PRESENT, present as *const () as usize),
+        ]
+        .as_slice(),
         &phi::hooks(),
-        &traced,
         &cursor::hooks(),
     ]
     .concat();

@@ -37,7 +37,11 @@ pub static V2: Knob = Knob::new("v2", 1.0);
 /// runs, green none needed). Read at each draw, so no cell is encoded again.
 pub static WORDS: Knob = Knob::new("words", 1.0);
 
-const KNOBS: [&Knob; 4] = [&GAMMA, &OUTLINE, &V2, &WORDS];
+/// The camera's field of view in degrees (camera.rs, fov.rs): 0 leaves the
+/// client's own. Read at each frame, so the camera follows a change at once.
+pub static FOV: Knob = Knob::new("fov", 0.0);
+
+const KNOBS: [&Knob; 5] = [&GAMMA, &OUTLINE, &V2, &WORDS, &FOV];
 /// Those the cells' encoding depends on (v2 bakes the gamma and the
 /// outline into its cover bytes).
 const ENCODING: [&Knob; 3] = [&GAMMA, &V2, &OUTLINE];
