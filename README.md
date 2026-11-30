@@ -1,20 +1,26 @@
-<h1 align="center">wow-font-d3d9</h1>
-<p align="center">Vector text for WoW 3.3.5a. Experimental.</p>
+<h1 align="center">wow335-font-fov</h1>
+<p align="center">Sharp vector text and a wider camera for WoW 3.3.5a, in one <code>d3d9.dll</code>. Experimental.</p>
 <p align="center">
   <a href="#install">install</a> ·
+  <a href="#camera-field-of-view">field of view</a> ·
   <a href="#will-it-get-me-banned">bans</a> ·
   <a href="#what-is-wrong-with-it">what is wrong with it</a> ·
   <a href="docs/internals.md">internals</a> ·
   <a href="docs/design.md">design</a>
 </p>
 <p align="center">
-  <a href="https://github.com/mightsleep/wow-font-d3d9/releases/latest"><img alt="release" src="https://img.shields.io/github/v/release/mightsleep/wow-font-d3d9?style=for-the-badge&labelColor=313244&color=a6e3a1"></a>
-  <a href="https://github.com/mightsleep/wow-font-d3d9/actions/workflows/ci.yml?query=branch%3Amain"><img alt="ci" src="https://img.shields.io/github/actions/workflow/status/mightsleep/wow-font-d3d9/ci.yml?branch=main&style=for-the-badge&labelColor=313244&label=ci"></a>
+  <a href="https://github.com/zxxdev/wow335-font-fov/releases/latest"><img alt="release" src="https://img.shields.io/github/v/release/zxxdev/wow335-font-fov?style=for-the-badge&labelColor=313244&color=a6e3a1"></a>
+  <a href="https://github.com/zxxdev/wow335-font-fov/actions/workflows/ci.yml?query=branch%3Amain"><img alt="ci" src="https://img.shields.io/github/actions/workflow/status/zxxdev/wow335-font-fov/ci.yml?branch=main&style=for-the-badge&labelColor=313244&label=ci"></a>
   <img alt="client 3.3.5a (12340)" src="https://img.shields.io/badge/client-3.3.5a%20(12340)-fab387?style=for-the-badge&labelColor=313244">
   <img alt="status experimental" src="https://img.shields.io/badge/status-experimental-f38ba8?style=for-the-badge&labelColor=313244">
-  <a href="#will-it-get-me-banned"><img alt="bans 0 so far" src="https://img.shields.io/badge/bans-0%20so%20far-94e2d5?style=for-the-badge&labelColor=313244"></a>
   <img alt="license GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-b4befe?style=for-the-badge&labelColor=313244">
 </p>
+
+> **Based on [wow-font-d3d9](https://github.com/mightsleep/wow-font-d3d9)
+> by mightsleep**, whose history this repository carries unchanged. It
+> adds one thing: the camera's field of view, set from the same ini
+> ([below](#camera-field-of-view)). Everything about the text is
+> mightsleep's work; where this README says "I", it quotes them.
 
 A proxy `d3d9.dll` for the World of Warcraft 3.3.5a client (build 12340).
 The client rasterises each glyph once into a small bitmap and draws text
@@ -61,7 +67,8 @@ is a sample of one. I see no reason why it should happen:
   procedure in front of the client's.
 - It reads the client's font tables through `ReadProcessMemory` on its
   own process and writes nothing into the client's memory but those
-  vtable pointers.
+  vtable pointers, and, only while `fov` in the ini is not 0, one float:
+  the camera's field of view (see [below](#camera-field-of-view)).
 - It opens no sockets, and writes files only next to Wow.exe (a log, a
   cache, see below).
 
@@ -74,7 +81,7 @@ it forward calls and do nothing else.
 ## Install
 
 1. Download `d3d9.dll` from the
-   [latest release](https://github.com/mightsleep/wow-font-d3d9/releases/latest).
+   [latest release](https://github.com/zxxdev/wow335-font-fov/releases/latest).
 2. Copy it next to `Wow.exe`.
 3. Start the game. A `wow-font-d3d9.log` next to `Wow.exe` says the proxy
    loaded. Runs append to it; past 2 MiB it starts again and the
@@ -115,6 +122,7 @@ place.
 | `outline` | 0.25    | pixels added to the client's outline radius |
 | `v2`      | 1       | 0: the client's bitmaps for every font, as without the proxy |
 | `words`   | 1       | 0: magnified text reads the bands, not the texel words; 2: the words' path in colour |
+| `fov`     | 0       | the camera's field of view in degrees, 20 to 175; 0 leaves the client's own ([below](#camera-field-of-view)) |
 
 Environment variables:
 
@@ -125,6 +133,29 @@ Environment variables:
 | `WOW_FONT_D3D9_FONTS`  | one more folder to look for font files in |
 | `WOW_FONT_D3D9_TRACE`  | `1`: CPU and GPU times to the log every 5 s |
 | `WOW_FONT_D3D9_CURSOR` | `1`: under Wine, stop the hardware cursor blinking while the mouse moves |
+
+## Camera field of view
+
+`fov = 110` in `wow-font-d3d9.ini` widens the camera to 110 degrees; any
+value from 20 to 175 works, and the camera follows a change at once,
+with the game running. `fov = 0`, or no line, gives the client's own
+back and leaves the camera alone from then on.
+
+What it does, at each frame: it reads the camera's address the way the
+client's own `GetActiveCamera` does (the world frame's pointer at
+`0xb7436c`, its camera at `+0x7e20`) and, if the camera's field of view
+(`+0x40`, in radians) is not the one asked for, writes it. A camera the
+client makes anew, after a loading screen, gets it again. Before any of
+that it compares `GetActiveCamera`'s code with build 12340's: on any
+other client the setting does nothing and the log says so. The log also
+says what the client's own value was, so you can go back to it.
+
+Unlike the text, this writes into the client's memory. It is the same
+value the "FOV" builds of `Wow.exe` change and other tools write the same
+way; still, if your server's anti-cheat minds memory writes, leave
+`fov = 0`. Do not set it here and in another tool
+(Transmorpher, TweakWoW2) at the same time: each would put its value
+back over the other's.
 
 ## What is wrong with it
 
@@ -165,7 +196,7 @@ Known, and not fixed:
   solved, the second is not.
 
 Unknown ones are likelier than not. Open an
-[issue](https://github.com/mightsleep/wow-font-d3d9/issues) with
+[issue](https://github.com/zxxdev/wow335-font-fov/issues) with
 `wow-font-d3d9.log` (it names the GPU and its driver, and Wine and DXVK
 where they are), your OS, a screenshot, and the addons that draw the
 text in question.
@@ -203,11 +234,18 @@ why it holds and what it bought, are in [docs/design.md](docs/design.md).
     nix flake check      # build, lints, tests, shader bytecode, the DLL's imports and exports
 
 Releases are built from a tag and are reproducible:
-`nix build github:mightsleep/wow-font-d3d9/vX.Y.Z#release` gives the
+`nix build github:zxxdev/wow335-font-fov/vX.Y.Z#release` gives the
 same bytes as the download. Building without Nix, and the tests and the
 bench, are in [docs/internals.md](docs/internals.md).
 
 ## Credits
+
+The text renderer, its design and its documentation are
+[mightsleep's wow-font-d3d9](https://github.com/mightsleep/wow-font-d3d9).
+That the camera's field of view sits at `GetActiveCamera()` + `0x40` is
+how [Transmorpher](https://github.com/Kirazul/Transmorpher) sets it; the
+code here is written anew and was checked against the 12340 client's
+own instructions (see `src/camera.rs`).
 
 The client's structure layouts follow [whoa](https://github.com/whoahq/whoa)
 and [squall](https://github.com/whoahq/squall), corrected where a dump of
@@ -218,4 +256,5 @@ by [miniz_oxide](https://github.com/Frommi/miniz_oxide).
 
 ## License
 
-Copyright 2026 mightsleep. GPL-3.0-or-later; see `LICENSE`.
+Copyright 2026 mightsleep; the field of view, copyright 2026 zxxdev.
+GPL-3.0-or-later; see `LICENSE`.

@@ -5,6 +5,12 @@ here.
 
 ## Unreleased
 
+- `fov` in `wow-font-d3d9.ini` sets the camera's field of view, from 20
+  to 175 degrees, and follows a change with the game running; 0 (the
+  default) gives the client's own back. Only on the 12340 client, which
+  is checked first; the log says what the client's value was. This is the
+  first thing the proxy writes into the client's memory, and it does so
+  only while `fov` is not 0.
 - A `d3d9_real.dll` next to `Wow.exe` is the Direct3D 9 the proxy loads:
   rename your DXVK or ReShade to that and no `.bat` is needed.
   `WOW_FONT_D3D9_REAL` still names another file.
