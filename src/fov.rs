@@ -20,14 +20,16 @@ pub fn target(setting_deg: f32) -> Option<f32> {
     Some(setting_deg.clamp(MIN_DEG, MAX_DEG).to_radians())
 }
 
-/// What is known about the camera between frames.
-#[derive(Debug, Default)]
+/// What is known about the camera between frames. A copy taken before a
+/// step is how a write that failed is undone (camera.rs): the next frame
+/// then asks for the same write again.
+#[derive(Debug, Clone, Default)]
 pub struct Fov {
     /// The camera's address when last seen; 0 for none.
     camera: u32,
-    /// The client's own field of view for that camera, before ours.
+    /// The client's own field of view, before ours.
     original: f32,
-    /// What we last wrote into that camera, if we did.
+    /// What we last wrote, if it may still be in a camera.
     ours: Option<f32>,
 }
 
@@ -40,28 +42,40 @@ impl Fov {
         }
     }
 
+    /// Whether the camera has to be read at all this frame: only while the
+    /// setting is on, or a value of ours may still have to be given back.
+    /// Off from the start, nothing of the client's is ever read.
+    pub fn needs_read(&self, setting_deg: f32) -> bool {
+        target(setting_deg).is_some() || self.ours.is_some()
+    }
+
     /// One frame: the camera's address (0 if there is none now), the field
     /// of view it holds, and the setting in degrees. Some(radians) is what
     /// to write into the camera; None, leave it.
     ///
-    /// A camera the client makes anew (a loading screen) starts from the
-    /// client's own value again, and that is what goes back when the
-    /// setting goes to 0. A value that is neither ours nor the one we found
-    /// was put there by someone else (the client, another tool): it becomes
-    /// the one to restore, and is never overwritten on the way out.
+    /// A camera the client makes anew (a loading screen) holding the
+    /// client's own value starts from that; one holding ours (copied over
+    /// from the old camera) keeps the original we had. That original goes
+    /// back when the setting goes to 0. A value that is neither ours nor
+    /// the one we found was put there by someone else (the client, another
+    /// tool): it becomes the one to give back, and is never overwritten on
+    /// the way out.
     pub fn step(&mut self, camera: u32, held: f32, setting_deg: f32) -> Option<f32> {
+        let holds = |ours: Option<f32>| ours.is_some_and(|w| w.to_bits() == held.to_bits());
         if camera == 0 {
-            *self = Fov::new();
+            // Between cameras: what is ours and what to give back is kept
+            // for the next one.
+            self.camera = 0;
             return None;
         }
         if camera != self.camera {
-            *self = Fov {
-                camera,
-                original: held,
-                ours: None,
-            };
+            if !holds(self.ours) {
+                self.original = held;
+                self.ours = None;
+            }
+            self.camera = camera;
         }
-        let is_ours = self.ours.is_some_and(|w| w.to_bits() == held.to_bits());
+        let is_ours = holds(self.ours);
         match target(setting_deg) {
             Some(want) => {
                 if !is_ours {
@@ -78,12 +92,17 @@ impl Fov {
         }
     }
 
-    /// The client's own field of view for the camera last seen.
+    /// The camera last seen; 0 for none.
+    pub fn camera(&self) -> u32 {
+        self.camera
+    }
+
+    /// The client's own field of view, as last found.
     pub fn original(&self) -> f32 {
         self.original
     }
 
-    /// Whether the camera last seen may still hold a value of ours.
+    /// Whether a value of ours may still be in a camera.
     pub fn holds_ours(&self) -> bool {
         self.ours.is_some()
     }

@@ -147,13 +147,13 @@ client's own `GetActiveCamera` does (the world frame's pointer at
 (`+0x40`, in radians) is not the one asked for, writes it. A camera the
 client makes anew, after a loading screen, gets it again. Before any of
 that it compares `GetActiveCamera`'s code with build 12340's: on any
-other client the setting does nothing and the log says so. The log also
-says what the client's own value was, so you can go back to it.
+other client the setting does nothing and the log says so. Each time
+the value is first written into a camera, and when the client's own is
+given back, the log says what the client's own value was.
 
-Unlike the text, this writes into the client's memory. It is the same
-value the "FOV" builds of `Wow.exe` change and other tools write the same
-way; still, if your server's anti-cheat minds memory writes, leave
-`fov = 0`. Do not set it here and in another tool
+Unlike the text, this writes into the client's memory. Other tools write
+the same value; still, if your server's anti-cheat minds memory writes,
+leave `fov = 0`. Do not set it here and in another tool
 (Transmorpher, TweakWoW2) at the same time: each would put its value
 back over the other's.
 
