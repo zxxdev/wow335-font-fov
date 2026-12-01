@@ -29,91 +29,100 @@ pub const MODEL_PARENT: u32 = 0x48;
 /// How far up the parents are followed.
 pub const PARENT_HOPS: usize = 8;
 
-/// The context of the innermost batch being drawn, if any. `words` is the
-/// stack from address `sp` upwards (callers are at higher addresses).
+/// The context, if word `i` of `words` (the stack from address `sp` up) is
+/// the return address of a frame of 0x8203b0.
 ///
 /// A word equal to the return address could also be data; what makes it a
-/// frame of 0x8203b0 is the word below it, the saved ebp, pointing up the
-/// stack past it (the loop's frame), and a context that is not null.
-pub fn context(words: &[u32], sp: u32) -> Option<u32> {
+/// frame is the word below it, the saved ebp, pointing up the stack past it
+/// (the loop's frame), and a context that is not null.
+pub fn frame_at(words: &[u32], sp: u32, i: usize) -> Option<u32> {
     let below = (CONTEXT_BELOW / 4) as usize;
+    if i < below || i >= words.len() || words[i] != RETURN {
+        return None;
+    }
     let top = sp as u64 + 4 * words.len() as u64;
-    words.iter().enumerate().skip(below).find_map(|(i, &w)| {
-        if w != RETURN {
-            return None;
-        }
-        let slot = sp as u64 + 4 * i as u64;
-        let saved_ebp = words[i - 1] as u64;
-        let ctx = words[i - below];
-        (saved_ebp > slot && saved_ebp < top && ctx != 0).then_some(ctx)
-    })
+    let slot = sp as u64 + 4 * i as u64;
+    let saved_ebp = words[i - 1] as u64;
+    let ctx = words[i - below];
+    (saved_ebp > slot && saved_ebp < top && ctx != 0).then_some(ctx)
 }
 
-/// Whether `model` is `target` or hangs from it, following `parent` at
-/// most PARENT_HOPS times. `parent` gives None where it cannot read.
-pub fn belongs(model: u32, target: u32, parent: impl Fn(u32) -> Option<u32>) -> bool {
-    if target == 0 {
-        return false;
+/// The innermost frame of 0x8203b0 in `words`: its word and its context.
+pub fn scan(words: &[u32], sp: u32) -> Option<(usize, u32)> {
+    (0..words.len()).find_map(|i| frame_at(words, sp, i).map(|c| (i, c)))
+}
+
+/// Words searched before the frame's depth is known (4 KiB), and at least
+/// once it is.
+pub const FIRST_WORDS: usize = 1024;
+pub const MIN_WORDS: usize = 128;
+
+/// The same search, cheaper: a draw comes down the same path each time, so
+/// the frame sits at the same depth below the probe. The word where it was
+/// last is tried first; failing that, the stack is searched only to twice
+/// the deepest it has been found at. Most draws are not in a batch at all,
+/// and for them it is the length of that search that costs.
+pub struct Finder {
+    last: Option<usize>,
+    limit: usize,
+}
+
+impl Default for Finder {
+    fn default() -> Self {
+        Self::new()
     }
+}
+
+impl Finder {
+    pub const fn new() -> Finder {
+        Finder {
+            last: None,
+            limit: FIRST_WORDS,
+        }
+    }
+
+    /// Words searched past the last place: what a miss costs.
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
+
+    pub fn find(&mut self, words: &[u32], sp: u32) -> Option<u32> {
+        if let Some(c) = self.last.and_then(|i| frame_at(words, sp, i)) {
+            return Some(c);
+        }
+        let n = words.len().min(self.limit);
+        let (i, c) = scan(&words[..n], sp)?;
+        // The frame's saved ebp has to lie inside what was searched, so a
+        // frame near the limit is only found once the limit has grown past
+        // it; growing to twice the depth leaves room for the next.
+        let first = self.last.is_none();
+        self.last = Some(i);
+        let want = (2 * i).max(MIN_WORDS);
+        self.limit = if first {
+            want
+        } else {
+            self.limit.max(want)
+        };
+        Some(c)
+    }
+}
+
+/// Which of `targets` the `model` is, or hangs from (a weapon from its
+/// wielder, a rider from a mount): its index. The parents are followed at
+/// most PARENT_HOPS times; `parent` gives None where it cannot read.
+pub fn owner(model: u32, targets: &[u32], parent: impl Fn(u32) -> Option<u32>) -> Option<usize> {
     let mut m = model;
     for _ in 0..=PARENT_HOPS {
         if m == 0 {
-            return false;
+            return None;
         }
-        if m == target {
-            return true;
+        if let Some(i) = targets.iter().position(|&t| t == m) {
+            return Some(i);
         }
         match parent(m) {
             Some(p) if p != m => m = p,
-            _ => return false,
+            _ => return None,
         }
     }
-    false
-}
-
-/// What the probe saw over a stretch of frames: how many draws, how many
-/// of them inside a model's batch, and the batches each model had.
-#[derive(Default)]
-pub struct Seen {
-    pub frames: u32,
-    pub draws: u64,
-    pub in_batch: u64,
-    /// The context said one model and its draw list another: a context
-    /// that is not one after all.
-    pub mismatched: u64,
-    /// Model and how many of the draws were its.
-    pub models: Vec<(u32, u64)>,
-}
-
-impl Seen {
-    /// A draw with no batch of a model around it.
-    pub fn draw(&mut self) {
-        self.draws += 1;
-    }
-
-    /// A draw inside a batch of `model`.
-    pub fn model_draw(&mut self, model: u32) {
-        self.draws += 1;
-        self.in_batch += 1;
-        // A frame has a few hundred models at most, and the last one
-        // drawn is usually the one drawn again: search from the end.
-        match self.models.iter_mut().rev().find(|(m, _)| *m == model) {
-            Some((_, n)) => *n += 1,
-            None => self.models.push((model, 1)),
-        }
-    }
-
-    pub fn mismatch(&mut self) {
-        self.draws += 1;
-        self.mismatched += 1;
-    }
-
-    /// Draws of `target` and of what hangs from it.
-    pub fn draws_of(&self, target: u32, parent: impl Fn(u32) -> Option<u32>) -> u64 {
-        self.models
-            .iter()
-            .filter(|(m, _)| belongs(*m, target, &parent))
-            .map(|(_, n)| n)
-            .sum()
-    }
+    None
 }

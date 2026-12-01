@@ -41,8 +41,9 @@ pub static WORDS: Knob = Knob::new("words", 1.0);
 /// client's own. Read at each frame, so the camera follows a change at once.
 pub static FOV: Knob = Knob::new("fov", 0.0);
 
-/// The units' outline (units.rs): 0 off, 1 on. For now it only probes,
-/// into the log, which draws are which unit's; nothing is drawn.
+/// The units' outline (units.rs): 0 off, 1 the creatures your quests still
+/// want, 2 those and your target and mouseover. Idle with nothing to
+/// outline, so it can stay on.
 pub static UNIT_OUTLINE: Knob = Knob::new("unit_outline", 0.0);
 
 const KNOBS: [&Knob; 6] = [&GAMMA, &OUTLINE, &V2, &WORDS, &FOV, &UNIT_OUTLINE];

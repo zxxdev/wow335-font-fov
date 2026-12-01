@@ -1,0 +1,637 @@
+//! The outline itself, in Direct3D 9: units.rs says which draws are whose
+//! and when the world is done; this stamps and composes.
+//!
+//! 1. Stamp. A draw of an outlined model is drawn twice: once more, before
+//!    the client's own, into a mask of our own at twice the screen's size,
+//!    in the outline's colour, with no depth (so the whole silhouette,
+//!    walls or not; see the README). Alpha-blended draws are left out (they
+//!    are particles and glows, which stamp as boxes). Alpha-tested ones
+//!    (hair, manes, feathers) keep their cut-out: a pixel shader drops
+//!    what the client's alpha test would, at the client's own reference.
+//! 2. Compose, once a frame, when the world is drawn and before the
+//!    interface: the mask is brought down to the screen's size with a
+//!    linear filter (an edge finer than a pixel no longer flickers), spread
+//!    by drawing it shifted over a disc of offsets with a MAX blend, the
+//!    original taken off again with a reverse subtraction, and what is left,
+//!    a ring, blended over the scene.
+//!
+//! Every call goes to the device's own methods (not through our hooks),
+//! and the client's state is put back as it was: render states one by one
+//! around a stamp, a state block around the composition.
+
+use std::ffi::c_void;
+use std::sync::Mutex;
+
+use crate::{HRESULT, Ptr, dev_orig, log};
+
+// IDirect3DDevice9 methods.
+const GET_BACK_BUFFER: usize = 18;
+const CREATE_TEXTURE: usize = 23;
+const SET_RENDER_TARGET: usize = 37;
+const GET_RENDER_TARGET: usize = 38;
+const SET_DEPTH_STENCIL: usize = 39;
+const GET_DEPTH_STENCIL: usize = 40;
+const CLEAR: usize = 43;
+const SET_VIEWPORT: usize = 47;
+const GET_VIEWPORT: usize = 48;
+const SET_RENDER_STATE: usize = 57;
+const GET_RENDER_STATE: usize = 58;
+const CREATE_STATE_BLOCK: usize = 59;
+const SET_TEXTURE: usize = 65;
+const SET_TEXTURE_STAGE_STATE: usize = 67;
+const SET_SAMPLER_STATE: usize = 69;
+pub const DRAW_INDEXED_PRIMITIVE: usize = 82;
+const DRAW_PRIMITIVE_UP: usize = 83;
+const SET_FVF: usize = 89;
+const SET_VERTEX_SHADER: usize = 92;
+const CREATE_PIXEL_SHADER: usize = 106;
+const SET_PIXEL_SHADER: usize = 107;
+const GET_PIXEL_SHADER: usize = 108;
+const SET_PS_CONSTANT_F: usize = 109;
+// Other interfaces.
+const RELEASE: usize = 2;
+const TEXTURE_GET_SURFACE_LEVEL: usize = 18;
+const SURFACE_GET_DESC: usize = 12;
+const STATE_BLOCK_CAPTURE: usize = 4;
+const STATE_BLOCK_APPLY: usize = 5;
+
+// Render states.
+const RS_ZENABLE: u32 = 7;
+const RS_ZWRITEENABLE: u32 = 14;
+const RS_ALPHATESTENABLE: u32 = 15;
+const RS_SRCBLEND: u32 = 19;
+const RS_DESTBLEND: u32 = 20;
+const RS_CULLMODE: u32 = 22;
+const RS_ALPHAREF: u32 = 24;
+const RS_ALPHABLENDENABLE: u32 = 27;
+const RS_FOGENABLE: u32 = 28;
+const RS_STENCILENABLE: u32 = 52;
+const RS_LIGHTING: u32 = 137;
+const RS_COLORWRITEENABLE: u32 = 168;
+const RS_BLENDOP: u32 = 171;
+const RS_SCISSORTESTENABLE: u32 = 174;
+const RS_SRGBWRITEENABLE: u32 = 194;
+const RS_SEPARATEALPHABLENDENABLE: u32 = 206;
+
+const BLEND_ONE: u32 = 2;
+const BLEND_SRCALPHA: u32 = 5;
+const BLEND_INVSRCALPHA: u32 = 6;
+const BLENDOP_ADD: u32 = 1;
+const BLENDOP_REVSUBTRACT: u32 = 3;
+const BLENDOP_MAX: u32 = 5;
+const CULL_NONE: u32 = 1;
+const CLEAR_TARGET: u32 = 1;
+const FORMAT_A8R8G8B8: u32 = 21;
+const USAGE_RENDERTARGET: u32 = 1;
+const POOL_DEFAULT: u32 = 0;
+const SBT_ALL: u32 = 1;
+const FVF_XYZRHW_TEX1: u32 = 0x104;
+const PT_TRIANGLESTRIP: u32 = 5;
+
+/// The render states a stamp changes, put back after it.
+const STAMP_STATES: [u32; 9] = [
+    RS_ZENABLE,
+    RS_ZWRITEENABLE,
+    RS_ALPHATESTENABLE,
+    RS_ALPHABLENDENABLE,
+    RS_FOGENABLE,
+    RS_STENCILENABLE,
+    RS_COLORWRITEENABLE,
+    RS_SCISSORTESTENABLE,
+    RS_SRGBWRITEENABLE,
+];
+
+/// ps_2_0: mov oC0, c0 (the outline's colour).
+const PS_FLAT: [u32; 5] = [0xffff0200, 0x02000001, 0x800f0800, 0xa0e40000, 0x0000ffff];
+/// ps_2_0: dcl_2d s0; texld r0, t0, s0; sub r1, r0.a, c1.x; texkill r1;
+/// mov oC0, c0. The pixel is dropped inside the shader, so what is kept is
+/// solid: a mask with soft alpha would ring every gradient of a texture.
+const PS_CUTOUT: [u32; 18] = [
+    0xffff0200, 0x0200001f, 0x90000000, 0xa00f0800, 0x03000042, 0x800f0000, 0xb0e40000,
+    0xa0e40800, 0x03000003, 0x800f0001, 0x80ff0000, 0xa0000001, 0x01000041, 0x800f0001,
+    0x02000001, 0x800f0800, 0xa0e40000, 0x0000ffff,
+];
+
+/// A filled disc of offsets, by distance: the first 4 are a radius of 1
+/// pixel, the first 12 of 2, the first 28 of 3. (Points at exactly the
+/// radius make a star, which leaves gaps on diagonal edges.)
+const DISC: [(i32, i32); 28] = [
+    (0, -1),
+    (-1, 0),
+    (1, 0),
+    (0, 1),
+    (0, -2),
+    (-1, -1),
+    (1, -1),
+    (-2, 0),
+    (2, 0),
+    (-1, 1),
+    (1, 1),
+    (0, 2),
+    (0, -3),
+    (-2, -2),
+    (-1, -2),
+    (1, -2),
+    (2, -2),
+    (-2, -1),
+    (2, -1),
+    (-3, 0),
+    (3, 0),
+    (-2, 1),
+    (2, 1),
+    (-2, 2),
+    (-1, 2),
+    (1, 2),
+    (2, 2),
+    (0, 3),
+];
+const DISC_BY_RADIUS: [usize; 4] = [0, 4, 12, 28];
+/// The outline's width in pixels, 1 to 3.
+const RADIUS: usize = 3;
+
+/// D3DVIEWPORT9, only ever handed back to the device.
+#[allow(dead_code)]
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Viewport {
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    min_z: f32,
+    max_z: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Target {
+    tex: usize,
+    surf: usize,
+}
+
+struct Res {
+    w: u32,
+    h: u32,
+    flat: usize,
+    cutout: usize,
+    /// The stamps, at twice the size; brought down to `mask`; spread into
+    /// `ring`.
+    big: Target,
+    mask: Target,
+    ring: Target,
+    block: usize,
+}
+
+enum Made {
+    None,
+    Ready(Res),
+    /// Tried and failed: not again until the device is reset.
+    Failed,
+}
+
+struct Frame {
+    made: Made,
+    stamped: bool,
+    composed: bool,
+}
+
+static FRAME: Mutex<Frame> = Mutex::new(Frame {
+    made: Made::None,
+    stamped: false,
+    composed: false,
+});
+
+fn frame() -> std::sync::MutexGuard<'static, Frame> {
+    FRAME.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Method `i` of a COM object's vtable.
+unsafe fn method(obj: usize, i: usize) -> usize {
+    unsafe { *(*(obj as *const *const usize)).add(i) }
+}
+
+unsafe fn release(obj: usize) {
+    if obj != 0 {
+        let f: unsafe extern "system" fn(usize) -> u32 =
+            unsafe { std::mem::transmute(method(obj, RELEASE)) };
+        unsafe { f(obj) };
+    }
+}
+
+/// The device's own method `slot`, as a function pointer of type `F`.
+fn orig_fn<F: Copy>(slot: usize) -> F {
+    assert_eq!(std::mem::size_of::<F>(), std::mem::size_of::<usize>());
+    let p = dev_orig(slot);
+    // A function pointer and a usize are the same word on this target.
+    unsafe { std::mem::transmute_copy(&p) }
+}
+
+macro_rules! dev {
+    ($slot:expr, fn($($t:ty),*) -> $r:ty) => {
+        orig_fn::<unsafe extern "system" fn(Ptr, $($t),*) -> $r>($slot)
+    };
+}
+
+unsafe fn get_rs(dev: Ptr, state: u32) -> u32 {
+    let mut v = 0u32;
+    unsafe { dev!(GET_RENDER_STATE, fn(u32, *mut u32) -> HRESULT)(dev, state, &mut v) };
+    v
+}
+
+unsafe fn set_rs(dev: Ptr, state: u32, v: u32) {
+    unsafe { dev!(SET_RENDER_STATE, fn(u32, u32) -> HRESULT)(dev, state, v) };
+}
+
+unsafe fn get_rt(dev: Ptr) -> usize {
+    let mut p = 0usize;
+    unsafe { dev!(GET_RENDER_TARGET, fn(u32, *mut usize) -> HRESULT)(dev, 0, &mut p) };
+    p
+}
+
+unsafe fn get_ds(dev: Ptr) -> usize {
+    let mut p = 0usize;
+    unsafe { dev!(GET_DEPTH_STENCIL, fn(*mut usize) -> HRESULT)(dev, &mut p) };
+    p
+}
+
+unsafe fn set_rt(dev: Ptr, surf: usize) {
+    unsafe { dev!(SET_RENDER_TARGET, fn(u32, usize) -> HRESULT)(dev, 0, surf) };
+}
+
+unsafe fn set_ds(dev: Ptr, surf: usize) {
+    unsafe { dev!(SET_DEPTH_STENCIL, fn(usize) -> HRESULT)(dev, surf) };
+}
+
+unsafe fn get_viewport(dev: Ptr) -> Viewport {
+    let mut v = Viewport::default();
+    unsafe { dev!(GET_VIEWPORT, fn(*mut Viewport) -> HRESULT)(dev, &mut v) };
+    v
+}
+
+unsafe fn set_viewport(dev: Ptr, v: &Viewport) {
+    unsafe { dev!(SET_VIEWPORT, fn(*const Viewport) -> HRESULT)(dev, v) };
+}
+
+unsafe fn clear(dev: Ptr) {
+    unsafe {
+        dev!(CLEAR, fn(u32, *const c_void, u32, u32, f32, u32) -> HRESULT)(
+            dev,
+            0,
+            std::ptr::null(),
+            CLEAR_TARGET,
+            0,
+            1.0,
+            0,
+        )
+    };
+}
+
+unsafe fn render_target(dev: Ptr, w: u32, h: u32) -> Option<Target> {
+    let mut tex = 0usize;
+    let r = unsafe {
+        dev!(CREATE_TEXTURE, fn(u32, u32, u32, u32, u32, u32, *mut usize, *mut c_void) -> HRESULT)(
+            dev,
+            w,
+            h,
+            1,
+            USAGE_RENDERTARGET,
+            FORMAT_A8R8G8B8,
+            POOL_DEFAULT,
+            &mut tex,
+            std::ptr::null_mut(),
+        )
+    };
+    if r < 0 || tex == 0 {
+        log(&format!("unit_outline: texture {w}x{h} -> {r:#x}"));
+        return None;
+    }
+    let mut surf = 0usize;
+    let f: unsafe extern "system" fn(usize, u32, *mut usize) -> HRESULT =
+        unsafe { std::mem::transmute(method(tex, TEXTURE_GET_SURFACE_LEVEL)) };
+    if unsafe { f(tex, 0, &mut surf) } < 0 || surf == 0 {
+        unsafe { release(tex) };
+        return None;
+    }
+    Some(Target { tex, surf })
+}
+
+unsafe fn pixel_shader(dev: Ptr, code: &[u32]) -> usize {
+    let mut ps = 0usize;
+    let r = unsafe {
+        dev!(CREATE_PIXEL_SHADER, fn(*const u32, *mut usize) -> HRESULT)(dev, code.as_ptr(), &mut ps)
+    };
+    if r < 0 { 0 } else { ps }
+}
+
+/// The back buffer's size: what the world is drawn at.
+unsafe fn screen(dev: Ptr) -> Option<(u32, u32)> {
+    let mut bb = 0usize;
+    let r = unsafe {
+        dev!(GET_BACK_BUFFER, fn(u32, u32, u32, *mut usize) -> HRESULT)(dev, 0, 0, 0, &mut bb)
+    };
+    if r < 0 || bb == 0 {
+        return None;
+    }
+    // D3DSURFACE_DESC: format, type, usage, pool, multisample, quality, w, h.
+    let mut desc = [0u32; 8];
+    let f: unsafe extern "system" fn(usize, *mut u32) -> HRESULT =
+        unsafe { std::mem::transmute(method(bb, SURFACE_GET_DESC)) };
+    let ok = unsafe { f(bb, desc.as_mut_ptr()) } >= 0;
+    unsafe { release(bb) };
+    (ok && desc[6] > 0 && desc[7] > 0 && desc[6] <= 8192 && desc[7] <= 8192)
+        .then_some((desc[6], desc[7]))
+}
+
+unsafe fn make(dev: Ptr) -> Option<Res> {
+    let (w, h) = unsafe { screen(dev) }?;
+    let flat = unsafe { pixel_shader(dev, &PS_FLAT) };
+    let cutout = unsafe { pixel_shader(dev, &PS_CUTOUT) };
+    let big = unsafe { render_target(dev, 2 * w, 2 * h) };
+    let mask = unsafe { render_target(dev, w, h) };
+    let ring = unsafe { render_target(dev, w, h) };
+    let mut block = 0usize;
+    unsafe {
+        dev!(CREATE_STATE_BLOCK, fn(u32, *mut usize) -> HRESULT)(dev, SBT_ALL, &mut block)
+    };
+    let res = Res {
+        w,
+        h,
+        flat,
+        cutout,
+        big: big.unwrap_or(Target { tex: 0, surf: 0 }),
+        mask: mask.unwrap_or(Target { tex: 0, surf: 0 }),
+        ring: ring.unwrap_or(Target { tex: 0, surf: 0 }),
+        block,
+    };
+    let complete = flat != 0
+        && cutout != 0
+        && big.is_some()
+        && mask.is_some()
+        && ring.is_some()
+        && block != 0;
+    if !complete {
+        unsafe { free(&res) };
+        return None;
+    }
+    log(&format!(
+        "unit_outline: ready at {w}x{h}, stamping at {}x{}",
+        2 * w,
+        2 * h
+    ));
+    Some(res)
+}
+
+unsafe fn free(r: &Res) {
+    for t in [r.big, r.mask, r.ring] {
+        unsafe {
+            release(t.surf);
+            release(t.tex);
+        }
+    }
+    for o in [r.flat, r.cutout, r.block] {
+        unsafe { release(o) };
+    }
+}
+
+/// Before the device is reset: what lives in its default pool goes, and is
+/// made again at the next stamp.
+pub fn reset() {
+    let mut f = frame();
+    if let Made::Ready(r) = std::mem::replace(&mut f.made, Made::None) {
+        unsafe { free(&r) };
+        log("unit_outline: released for the reset");
+    }
+    f.made = Made::None;
+    f.stamped = false;
+    f.composed = false;
+}
+
+/// Draw the client's draw into the mask, in `color`, then let the client's
+/// own draw happen (the caller's). False if it was not stamped.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn stamp(
+    dev: Ptr,
+    ty: u32,
+    base_vertex: i32,
+    min_index: u32,
+    vertices: u32,
+    start_index: u32,
+    primitives: u32,
+    color: &[f32; 4],
+) -> bool {
+    // Particles, glows, trails: alpha-blended, and boxes in a mask.
+    if unsafe { get_rs(dev, RS_ALPHABLENDENABLE) } != 0 {
+        return false;
+    }
+    let mut f = frame();
+    if matches!(f.made, Made::None) {
+        f.made = match unsafe { make(dev) } {
+            Some(r) => Made::Ready(r),
+            None => {
+                log("unit_outline: could not make its textures and shaders; off until a reset");
+                Made::Failed
+            }
+        };
+    }
+    let Made::Ready(r) = &f.made else {
+        return false;
+    };
+    let cut = unsafe { get_rs(dev, RS_ALPHATESTENABLE) } != 0;
+    let alpha_ref = unsafe { get_rs(dev, RS_ALPHAREF) };
+    let saved: Vec<u32> = STAMP_STATES
+        .iter()
+        .map(|&s| unsafe { get_rs(dev, s) })
+        .collect();
+    let vp = unsafe { get_viewport(dev) };
+    let rt = unsafe { get_rt(dev) };
+    let ds = unsafe { get_ds(dev) };
+    let mut ps = 0usize;
+    unsafe { dev!(GET_PIXEL_SHADER, fn(*mut usize) -> HRESULT)(dev, &mut ps) };
+
+    // The viewport becomes the whole mask with it: the model lands scaled
+    // to twice the size.
+    unsafe {
+        set_rt(dev, r.big.surf);
+        set_ds(dev, 0);
+    }
+    if !f.stamped {
+        unsafe { clear(dev) };
+    }
+    unsafe {
+        set_rs(dev, RS_ZENABLE, 0);
+        set_rs(dev, RS_ZWRITEENABLE, 0);
+        set_rs(dev, RS_ALPHATESTENABLE, 0);
+        set_rs(dev, RS_ALPHABLENDENABLE, 0);
+        // Fog is applied after a ps_2_0 shader: it would tint the mask.
+        set_rs(dev, RS_FOGENABLE, 0);
+        set_rs(dev, RS_STENCILENABLE, 0);
+        set_rs(dev, RS_COLORWRITEENABLE, 0xf);
+        set_rs(dev, RS_SCISSORTESTENABLE, 0);
+        set_rs(dev, RS_SRGBWRITEENABLE, 0);
+        let c1 = [alpha_ref.min(255) as f32 / 255.0, 0.0, 0.0, 0.0];
+        let set_c = dev!(SET_PS_CONSTANT_F, fn(u32, *const f32, u32) -> HRESULT);
+        set_c(dev, 0, color.as_ptr(), 1);
+        set_c(dev, 1, c1.as_ptr(), 1);
+        dev!(SET_PIXEL_SHADER, fn(usize) -> HRESULT)(dev, if cut { r.cutout } else { r.flat });
+        dev!(DRAW_INDEXED_PRIMITIVE, fn(u32, i32, u32, u32, u32, u32) -> HRESULT)(
+            dev,
+            ty,
+            base_vertex,
+            min_index,
+            vertices,
+            start_index,
+            primitives,
+        );
+        dev!(SET_PIXEL_SHADER, fn(usize) -> HRESULT)(dev, ps);
+        release(ps);
+        set_rt(dev, rt);
+        set_ds(dev, ds);
+        release(rt);
+        release(ds);
+        set_viewport(dev, &vp);
+        for (&s, &v) in STAMP_STATES.iter().zip(&saved) {
+            set_rs(dev, s, v);
+        }
+    }
+    f.stamped = true;
+    true
+}
+
+/// A full-screen quad, shifted by (dx, dy) pixels: XYZRHW and one UV.
+fn quad(w: u32, h: u32, dx: i32, dy: i32) -> [f32; 24] {
+    let mut v = [0f32; 24];
+    for i in 0..4 {
+        let right = i & 1 != 0;
+        let bottom = i & 2 != 0;
+        // Minus half a pixel: Direct3D 9 puts texel centres on pixel corners.
+        v[6 * i] = if right { w as f32 } else { 0.0 } + dx as f32 - 0.5;
+        v[6 * i + 1] = if bottom { h as f32 } else { 0.0 } + dy as f32 - 0.5;
+        v[6 * i + 2] = 0.0;
+        v[6 * i + 3] = 1.0;
+        v[6 * i + 4] = if right { 1.0 } else { 0.0 };
+        v[6 * i + 5] = if bottom { 1.0 } else { 0.0 };
+    }
+    v
+}
+
+unsafe fn draw_quad(dev: Ptr, v: &[f32; 24]) {
+    unsafe {
+        dev!(DRAW_PRIMITIVE_UP, fn(u32, u32, *const f32, u32) -> HRESULT)(
+            dev,
+            PT_TRIANGLESTRIP,
+            2,
+            v.as_ptr(),
+            24,
+        )
+    };
+}
+
+/// State shared by the full-screen passes: no shaders, `tex` straight
+/// through stage 0, nothing else on.
+unsafe fn full_screen(dev: Ptr, tex: usize, linear: bool) {
+    unsafe {
+        dev!(SET_VERTEX_SHADER, fn(usize) -> HRESULT)(dev, 0);
+        dev!(SET_PIXEL_SHADER, fn(usize) -> HRESULT)(dev, 0);
+        dev!(SET_FVF, fn(u32) -> HRESULT)(dev, FVF_XYZRHW_TEX1);
+        dev!(SET_TEXTURE, fn(u32, usize) -> HRESULT)(dev, 0, tex);
+        for (s, v) in [
+            (RS_ZENABLE, 0),
+            (RS_ZWRITEENABLE, 0),
+            (RS_ALPHATESTENABLE, 0),
+            (RS_CULLMODE, CULL_NONE),
+            (RS_FOGENABLE, 0),
+            (RS_STENCILENABLE, 0),
+            (RS_LIGHTING, 0),
+            (RS_COLORWRITEENABLE, 0xf),
+            (RS_SCISSORTESTENABLE, 0),
+            (RS_SRGBWRITEENABLE, 0),
+            (RS_SEPARATEALPHABLENDENABLE, 0),
+        ] {
+            set_rs(dev, s, v);
+        }
+        let tss = dev!(SET_TEXTURE_STAGE_STATE, fn(u32, u32, u32) -> HRESULT);
+        // COLOROP, ALPHAOP = SELECTARG1 of the texture; stage 1 off.
+        tss(dev, 0, 1, 2);
+        tss(dev, 0, 2, 2);
+        tss(dev, 0, 4, 2);
+        tss(dev, 0, 5, 2);
+        tss(dev, 1, 1, 1);
+        let samp = dev!(SET_SAMPLER_STATE, fn(u32, u32, u32) -> HRESULT);
+        // ADDRESSU, ADDRESSV = BORDER of 0; MAG, MIN filter; no mips.
+        samp(dev, 0, 1, 4);
+        samp(dev, 0, 2, 4);
+        samp(dev, 0, 4, 0);
+        samp(dev, 0, 5, if linear { 2 } else { 1 });
+        samp(dev, 0, 6, if linear { 2 } else { 1 });
+        samp(dev, 0, 7, 0);
+    }
+}
+
+/// Compose the ring over the scene, if anything was stamped this frame
+/// and it has not been composed yet.
+pub unsafe fn compose(dev: Ptr) {
+    let mut f = frame();
+    if !f.stamped || f.composed {
+        return;
+    }
+    f.composed = true;
+    let Made::Ready(r) = &f.made else {
+        return;
+    };
+    let (w, h) = (r.w, r.h);
+    unsafe {
+        let capture: unsafe extern "system" fn(usize) -> HRESULT =
+            std::mem::transmute(method(r.block, STATE_BLOCK_CAPTURE));
+        let apply: unsafe extern "system" fn(usize) -> HRESULT =
+            std::mem::transmute(method(r.block, STATE_BLOCK_APPLY));
+        capture(r.block);
+        let vp = get_viewport(dev);
+        let rt = get_rt(dev);
+        let ds = get_ds(dev);
+
+        // Down to the screen's size, averaging each 2x2 block.
+        set_rt(dev, r.mask.surf);
+        set_ds(dev, 0);
+        full_screen(dev, r.big.tex, true);
+        set_rs(dev, RS_ALPHABLENDENABLE, 0);
+        draw_quad(dev, &quad(w, h, 0, 0));
+
+        // Spread: the mask shifted over the disc, the brightest kept.
+        set_rt(dev, r.ring.surf);
+        clear(dev);
+        full_screen(dev, r.mask.tex, false);
+        set_rs(dev, RS_ALPHABLENDENABLE, 1);
+        set_rs(dev, RS_SRCBLEND, BLEND_ONE);
+        set_rs(dev, RS_DESTBLEND, BLEND_ONE);
+        set_rs(dev, RS_BLENDOP, BLENDOP_MAX);
+        for &(dx, dy) in &DISC[..DISC_BY_RADIUS[RADIUS]] {
+            draw_quad(dev, &quad(w, h, dx, dy));
+        }
+        // The silhouette taken off again (destination minus source): a ring.
+        set_rs(dev, RS_BLENDOP, BLENDOP_REVSUBTRACT);
+        draw_quad(dev, &quad(w, h, 0, 0));
+
+        // Over the scene.
+        set_rt(dev, rt);
+        set_ds(dev, ds);
+        set_viewport(dev, &vp);
+        full_screen(dev, r.ring.tex, false);
+        set_rs(dev, RS_ALPHABLENDENABLE, 1);
+        set_rs(dev, RS_BLENDOP, BLENDOP_ADD);
+        set_rs(dev, RS_SRCBLEND, BLEND_SRCALPHA);
+        set_rs(dev, RS_DESTBLEND, BLEND_INVSRCALPHA);
+        draw_quad(dev, &quad(w, h, 0, 0));
+
+        release(rt);
+        release(ds);
+        apply(r.block);
+    }
+}
+
+/// The end of a frame (EndScene): compose if the interface never came,
+/// then start the next frame's mask afresh.
+pub unsafe fn end_frame(dev: Ptr) {
+    unsafe { compose(dev) };
+    let mut f = frame();
+    f.stamped = false;
+    f.composed = false;
+}

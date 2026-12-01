@@ -10,6 +10,8 @@ mod coverage;
 mod fov;
 #[path = "../src/glyph.rs"]
 mod glyph;
+#[path = "../src/pick.rs"]
+mod pick;
 #[path = "../src/ports.rs"]
 mod ports;
 #[path = "../src/record.rs"]
@@ -32,6 +34,9 @@ mod batch_tests;
 mod fov_tests;
 #[cfg(test)]
 mod nonzero;
+#[cfg(test)]
+#[path = "pick.rs"]
+mod pick_tests;
 #[cfg(test)]
 #[path = "ports.rs"]
 mod ports_tests;
