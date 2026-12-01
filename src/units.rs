@@ -216,14 +216,33 @@ fn pick() -> MutexGuard<'static, Pick> {
     .unwrap_or_else(|e| e.into_inner())
 }
 
-pub fn hooks() -> [(usize, usize); 2] {
-    [
+/// Whether the outline's hooks went into the device's vtable.
+static INSTALLED: AtomicBool = AtomicBool::new(false);
+
+/// The outline's hooks, asked when the device is made (the ini read by
+/// then). With `unit_outline` at 0 none: DrawIndexedPrimitive and EndScene
+/// stay the device's own, and no code of the outline runs at all. Turning
+/// it on then takes a restart of the game (the log says so).
+pub fn hooks() -> Vec<(usize, usize)> {
+    let on = mode() != 0;
+    INSTALLED.store(on, Relaxed);
+    if !on {
+        log("unit_outline: 0 when the game started, so not installed at all");
+        return Vec::new();
+    }
+    vec![
         (
             ring::DRAW_INDEXED_PRIMITIVE,
             draw_indexed_primitive as *const () as usize,
         ),
         (DEV_END_SCENE, end_scene as *const () as usize),
     ]
+}
+
+/// `unit_outline` as a whole mode, 0 for anything not a positive number.
+fn mode() -> u32 {
+    let m = settings::UNIT_OUTLINE.get();
+    if m.is_finite() && m > 0.0 { m as u32 } else { 0 }
 }
 
 // ---- the client's memory and functions ---------------------------------
@@ -433,12 +452,19 @@ fn watched_guids() -> (u64, u64) {
 
 /// Once a frame (Present): look again every SCAN_EVERY, and the log.
 pub fn tick() {
-    let mode = settings::UNIT_OUTLINE.get();
-    let mode = if mode.is_finite() && mode > 0.0 {
-        mode as u32
-    } else {
-        0
-    };
+    let mode = mode();
+    if !INSTALLED.load(Relaxed) {
+        // Off at the start: nothing of it is hooked, so nothing to do even
+        // if the ini says otherwise now.
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if mode != 0 {
+            once(&SAID, || {
+                "unit_outline: was 0 when the game started; restart the game to turn it on"
+                    .into()
+            });
+        }
+        return;
+    }
     if mode == 0 || !known_client() {
         if ON.swap(false, Relaxed) {
             let mut p = pick();
@@ -760,7 +786,9 @@ unsafe extern "system" fn end_scene(dev: Ptr) -> HRESULT {
 
 /// From phi's SetVertexShader hook: the shader set now.
 pub fn vertex_shader_set(vs: Ptr) {
-    VS.store(vs as usize, Relaxed);
+    if INSTALLED.load(Relaxed) {
+        VS.store(vs as usize, Relaxed);
+    }
 }
 
 /// Whether this draw is the interface's first: the interface's vertex
@@ -777,5 +805,7 @@ fn interface_begins(dev: Ptr) -> bool {
 
 /// From phi's Reset hook, before the reset.
 pub fn reset() {
-    ring::reset();
+    if INSTALLED.load(Relaxed) {
+        ring::reset();
+    }
 }

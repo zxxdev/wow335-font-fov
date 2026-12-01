@@ -612,6 +612,9 @@ unsafe extern "system" fn create_device(
 
 unsafe fn hook_device(dev: Ptr) {
     trace::init();
+    // The ini before the hooks: with unit_outline at 0, the outline's are
+    // not even installed (units.rs).
+    settings::watch();
     let hooks = [
         [
             (DEV_CREATE_TEXTURE, create_texture as *const () as usize),
@@ -631,7 +634,6 @@ unsafe fn hook_device(dev: Ptr) {
     if trace::enabled() {
         trace::device(dev);
     }
-    settings::watch();
     // The client's fonts from its MPQs before their first glyph (fontfile).
     std::thread::spawn(fontfile::preload);
     v2::device(dev);
