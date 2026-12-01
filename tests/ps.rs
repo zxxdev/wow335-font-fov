@@ -2,7 +2,32 @@
 //! its shape is checked token by token, and the ring's depth lead is
 //! checked against a depth buffer computed the long way.
 
-use crate::ps::{CUTOUT, DEPTH_COPY, END, FLAT, RING, RING_LEAD_YARDS, VERSION, lead_factor};
+use crate::ps::{
+    CUTOUT, DEPTH_COPY, END, FLAT, GLOW, RING, RING_LEAD_YARDS, VERSION, lead_factor,
+};
+
+#[test]
+fn the_glow_is_symmetric_and_fades_with_distance() {
+    for &(dx, dy, s) in &GLOW {
+        // Its mirror images are there at the same strength.
+        for (mx, my) in [(-dx, dy), (dx, -dy), (dy, dx)] {
+            assert!(
+                GLOW.iter().any(|&(x, y, t)| (x, y) == (mx, my) && t == s),
+                "({dx}, {dy}) has no ({mx}, {my})"
+            );
+        }
+        // Stronger nearer.
+        for &(x, y, t) in &GLOW {
+            if x * x + y * y < dx * dx + dy * dy {
+                assert!(t > s);
+            }
+        }
+        assert!((0.0..=1.0).contains(&s) && (dx, dy) != (0, 0));
+    }
+    // A full-strength line next to the silhouette, nothing past 2.5 pixels.
+    assert!(GLOW.iter().filter(|g| g.2 == 1.0).count() == 4);
+    assert!(GLOW.iter().all(|&(x, y, _)| x * x + y * y <= 6));
+}
 
 /// Opcodes these shaders may use: mov, add, sub, mad, mul, dcl, texkill,
 /// texld.

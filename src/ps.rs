@@ -41,6 +41,34 @@ pub fn lead_factor(max_z: f32, near: f32) -> f32 {
     RING_LEAD_YARDS / (max_z * near)
 }
 
+/// The ring's glow: the offsets, in screen pixels, a silhouette is spread
+/// over, and how strong it is at each (by distance: 1 at 1 pixel, 0.85 at
+/// 1.4, 0.5 at 2, 0.3 at 2.2). A thin bright line against the silhouette
+/// that fades out over another pixel or so: the retail outline is "a thin
+/// glow" (Blizzard's forums), not a band.
+pub const GLOW: [(i32, i32, f32); 20] = [
+    (0, -1, 1.0),
+    (-1, 0, 1.0),
+    (1, 0, 1.0),
+    (0, 1, 1.0),
+    (-1, -1, 0.85),
+    (1, -1, 0.85),
+    (-1, 1, 0.85),
+    (1, 1, 0.85),
+    (0, -2, 0.5),
+    (-2, 0, 0.5),
+    (2, 0, 0.5),
+    (0, 2, 0.5),
+    (-1, -2, 0.3),
+    (1, -2, 0.3),
+    (-2, -1, 0.3),
+    (2, -1, 0.3),
+    (-2, 1, 0.3),
+    (2, 1, 0.3),
+    (-1, 2, 0.3),
+    (1, 2, 0.3),
+];
+
 pub const VERSION: u32 = 0xffff_0200;
 pub const END: u32 = 0x0000_ffff;
 

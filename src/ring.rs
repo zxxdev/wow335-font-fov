@@ -10,14 +10,16 @@
 //!    a depth texture of our own (INTZ, which can be read back), not tested
 //!    against the scene: the whole silhouette is kept, walls or not.
 //! 2. Compose, once a frame, when the world is drawn and before the
-//!    interface: the mask is brought down to the screen's size with a
-//!    linear filter (an edge finer than a pixel no longer flickers), spread
-//!    by drawing it shifted over a disc of offsets with a MAX blend, and the
-//!    original taken off again with a reverse subtraction: a ring. Its
-//!    depth is spread the same way, the nearest kept by a depth test. The
-//!    ring is then drawn over the scene with the client's own depth buffer
-//!    on and that depth as each pixel's: where a tree or a wall is nearer
-//!    than the unit, the depth test drops the ring.
+//!    interface: the mask is brought down to the screen's size, each pixel
+//!    the most of its 2x2 block (so a part thinner than a pixel does not
+//!    flicker), spread by drawing it shifted over the glow's offsets
+//!    (ps::GLOW), each at its strength, with a MAX blend, and the original
+//!    taken off again with a reverse subtraction: a thin line that fades
+//!    out, outside the silhouette. Its depth is brought down and spread the
+//!    same way, the nearest kept by a depth test. The ring is then drawn
+//!    over the scene with the client's own depth buffer on and that depth as
+//!    each pixel's: where a tree or a wall is nearer than the unit, the
+//!    depth test drops the ring.
 //!
 //! Why then and not at the stamp: a model is stamped as the client draws
 //! it, and the client draws trees and walls after units as often as before,
@@ -85,6 +87,7 @@ const RS_ALPHAREF: u32 = 24;
 const RS_ALPHABLENDENABLE: u32 = 27;
 const RS_FOGENABLE: u32 = 28;
 const RS_STENCILENABLE: u32 = 52;
+const RS_TEXTUREFACTOR: u32 = 60;
 const RS_LIGHTING: u32 = 137;
 const RS_COLORWRITEENABLE: u32 = 168;
 const RS_BLENDOP: u32 = 171;
@@ -126,42 +129,10 @@ const STAMP_STATES: [u32; 10] = [
     RS_SRGBWRITEENABLE,
 ];
 
-/// A filled disc of offsets, by distance: the first 4 are a radius of 1
-/// pixel, the first 12 of 2, the first 28 of 3. (Points at exactly the
-/// radius make a star, which leaves gaps on diagonal edges.)
-const DISC: [(i32, i32); 28] = [
-    (0, -1),
-    (-1, 0),
-    (1, 0),
-    (0, 1),
-    (0, -2),
-    (-1, -1),
-    (1, -1),
-    (-2, 0),
-    (2, 0),
-    (-1, 1),
-    (1, 1),
-    (0, 2),
-    (0, -3),
-    (-2, -2),
-    (-1, -2),
-    (1, -2),
-    (2, -2),
-    (-2, -1),
-    (2, -1),
-    (-3, 0),
-    (3, 0),
-    (-2, 1),
-    (2, 1),
-    (-2, 2),
-    (-1, 2),
-    (1, 2),
-    (2, 2),
-    (0, 3),
-];
-const DISC_BY_RADIUS: [usize; 4] = [0, 4, 12, 28];
-/// The outline's width in pixels, 1 to 3.
-const RADIUS: usize = 3;
+/// The four samples of the stamps' 2x2 block under a screen pixel, as
+/// shifts of a screen-sized quad: a quarter of a pixel each way puts each
+/// on a texel's centre.
+const BLOCK: [(f32, f32); 4] = [(-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)];
 
 /// The camera's near plane, from the client (units.rs); 0 if unknown.
 static NEAR: AtomicU32 = AtomicU32::new(0);
@@ -248,9 +219,11 @@ struct Res {
     mask: Target,
     ring: Target,
     block: usize,
-    /// The stamps' depth, at twice the size, and spread at the screen's;
-    /// none without INTZ.
+    /// The stamps' depth, at twice the size; the nearest of each 2x2 block
+    /// at the screen's (`small_depth`); and that spread (`depth`). None
+    /// without INTZ.
     big_depth: Target,
+    small_depth: Target,
     depth: Target,
     depth_copy: usize,
     ring_ps: usize,
@@ -259,6 +232,7 @@ struct Res {
 impl Res {
     fn occludes(&self) -> bool {
         self.big_depth.surf != 0
+            && self.small_depth.surf != 0
             && self.depth.surf != 0
             && self.depth_copy != 0
             && self.ring_ps != 0
@@ -461,6 +435,7 @@ unsafe fn make(dev: Ptr) -> Option<Res> {
         ring: rt(w, h).unwrap_or(NONE),
         block,
         big_depth: depth(2 * w, 2 * h).unwrap_or(NONE),
+        small_depth: depth(w, h).unwrap_or(NONE),
         depth: depth(w, h).unwrap_or(NONE),
         depth_copy: unsafe { pixel_shader(dev, &ps::DEPTH_COPY) },
         ring_ps: unsafe { pixel_shader(dev, &ps::RING) },
@@ -477,7 +452,7 @@ unsafe fn make(dev: Ptr) -> Option<Res> {
     }
     if !res.occludes() {
         // Half of it is no use: let it go, and draw through walls.
-        for t in [res.big_depth, res.depth] {
+        for t in [res.big_depth, res.small_depth, res.depth] {
             unsafe {
                 release(t.surf);
                 release(t.tex);
@@ -488,6 +463,7 @@ unsafe fn make(dev: Ptr) -> Option<Res> {
             release(res.ring_ps);
         }
         res.big_depth = NONE;
+        res.small_depth = NONE;
         res.depth = NONE;
         res.depth_copy = 0;
         res.ring_ps = 0;
@@ -506,7 +482,7 @@ unsafe fn make(dev: Ptr) -> Option<Res> {
 }
 
 unsafe fn free(r: &Res) {
-    for t in [r.big, r.mask, r.ring, r.big_depth, r.depth] {
+    for t in [r.big, r.mask, r.ring, r.big_depth, r.small_depth, r.depth] {
         unsafe {
             release(t.surf);
             release(t.tex);
@@ -666,14 +642,14 @@ unsafe fn is_back_buffer(dev: Ptr, rt: usize) -> bool {
 }
 
 /// A full-screen quad, shifted by (dx, dy) pixels: XYZRHW and one UV.
-fn quad(w: u32, h: u32, dx: i32, dy: i32) -> [f32; 24] {
+fn quad(w: u32, h: u32, dx: f32, dy: f32) -> [f32; 24] {
     let mut v = [0f32; 24];
     for i in 0..4 {
         let right = i & 1 != 0;
         let bottom = i & 2 != 0;
         // Minus half a pixel: Direct3D 9 puts texel centres on pixel corners.
-        v[6 * i] = if right { w as f32 } else { 0.0 } + dx as f32 - 0.5;
-        v[6 * i + 1] = if bottom { h as f32 } else { 0.0 } + dy as f32 - 0.5;
+        v[6 * i] = if right { w as f32 } else { 0.0 } + dx - 0.5;
+        v[6 * i + 1] = if bottom { h as f32 } else { 0.0 } + dy - 0.5;
         v[6 * i + 2] = 0.0;
         v[6 * i + 3] = 1.0;
         v[6 * i + 4] = if right { 1.0 } else { 0.0 };
@@ -732,14 +708,23 @@ unsafe fn full_screen(dev: Ptr, tex: usize, linear: bool) {
             set_rs(dev, s, v);
         }
         let tss = dev!(SET_TEXTURE_STAGE_STATE, fn(u32, u32, u32) -> HRESULT);
-        // COLOROP, ALPHAOP = SELECTARG1 of the texture; stage 1 off.
+        // COLOROP = SELECTARG1 of the texture; ALPHAOP = the texture's
+        // times the texture factor's (`strength`); stage 1 off.
         tss(dev, 0, 1, 2);
         tss(dev, 0, 2, 2);
-        tss(dev, 0, 4, 2);
+        tss(dev, 0, 4, 4);
         tss(dev, 0, 5, 2);
+        tss(dev, 0, 6, 3);
         tss(dev, 1, 1, 1);
+        strength(dev, 1.0);
         sampler(dev, 0, tex, linear);
     }
+}
+
+/// What the next quads' alpha is multiplied by (the texture factor's).
+unsafe fn strength(dev: Ptr, a: f32) {
+    let a = (a.clamp(0.0, 1.0) * 255.0).round() as u32;
+    unsafe { set_rs(dev, RS_TEXTUREFACTOR, (a << 24) | 0x00ff_ffff) };
 }
 
 /// Compose the ring over the scene, if anything was stamped this frame
@@ -786,48 +771,70 @@ pub unsafe fn compose(dev: Ptr, at_end: bool) {
             std::mem::transmute(method(r.block, STATE_BLOCK_APPLY));
         capture(r.block);
 
-        // Down to the screen's size, averaging each 2x2 block.
+        // Down to the screen's size, each pixel the most of its 2x2 block:
+        // a part thinner than a pixel (a tail, a weapon's edge) counts in
+        // full wherever it touches one, instead of coming and going as a
+        // fraction of it while it moves. That was the flicker.
+        let max_blend = |dev| {
+            set_rs(dev, RS_ALPHABLENDENABLE, 1);
+            set_rs(dev, RS_SRCBLEND, BLEND_ONE);
+            set_rs(dev, RS_DESTBLEND, BLEND_ONE);
+            set_rs(dev, RS_BLENDOP, BLENDOP_MAX);
+        };
         set_rt(dev, r.mask.surf);
         set_ds(dev, 0);
-        full_screen(dev, r.big.tex, true);
-        draw_quad(dev, &quad(w, h, 0, 0));
+        full_screen(dev, r.big.tex, false);
+        clear(dev, CLEAR_TARGET);
+        max_blend(dev);
+        for &(dx, dy) in &BLOCK {
+            draw_quad(dev, &quad(w, h, dx, dy));
+        }
 
         if occludes {
-            // The stamps' depth spread over the same disc as the colour,
-            // the nearest kept: each quad's depth is the texture's (the
-            // shader writes it), and the depth test keeps the least. The
-            // colour is left alone.
-            set_ds(dev, r.depth.surf);
-            clear(dev, CLEAR_ZBUFFER);
-            full_screen(dev, r.big_depth.tex, false);
-            dev!(SET_PIXEL_SHADER, fn(usize) -> HRESULT)(dev, r.depth_copy);
-            set_rs(dev, RS_ZENABLE, 1);
-            set_rs(dev, RS_ZWRITEENABLE, 1);
-            set_rs(dev, RS_ZFUNC, CMP_LESSEQUAL);
-            set_rs(dev, RS_COLORWRITEENABLE, 0);
-            draw_quad(dev, &quad(w, h, 0, 0));
-            for &(dx, dy) in &DISC[..DISC_BY_RADIUS[RADIUS]] {
-                draw_quad(dev, &quad(w, h, dx, dy));
-            }
+            // The depth the same way, the nearest kept: each quad's depth is
+            // the texture's (the shader writes it), and the depth test keeps
+            // the least. First the nearest of each 2x2 block, as the colour
+            // (else a thin part could leave its ring without a depth, and the
+            // ground would hide it); then spread over the glow's offsets.
+            // The colour is left alone.
+            let nearest = |dev, into: Target, from: Target, at: &[(f32, f32)]| {
+                set_ds(dev, into.surf);
+                full_screen(dev, from.tex, false);
+                clear(dev, CLEAR_ZBUFFER);
+                dev!(SET_PIXEL_SHADER, fn(usize) -> HRESULT)(dev, r.depth_copy);
+                set_rs(dev, RS_ZENABLE, 1);
+                set_rs(dev, RS_ZWRITEENABLE, 1);
+                set_rs(dev, RS_ZFUNC, CMP_LESSEQUAL);
+                set_rs(dev, RS_COLORWRITEENABLE, 0);
+                for &(dx, dy) in at {
+                    draw_quad(dev, &quad(w, h, dx, dy));
+                }
+            };
+            nearest(dev, r.small_depth, r.big_depth, &BLOCK);
+            let spread: Vec<(f32, f32)> = std::iter::once((0.0, 0.0))
+                .chain(ps::GLOW.iter().map(|&(dx, dy, _)| (dx as f32, dy as f32)))
+                .collect();
+            nearest(dev, r.depth, r.small_depth, &spread);
             set_ds(dev, 0);
             // Before the next clear, which some implementations mask.
             set_rs(dev, RS_COLORWRITEENABLE, 0xf);
         }
 
-        // Spread: the mask shifted over the disc, the brightest kept.
+        // The glow: the mask shifted over the offsets, each at its strength,
+        // the most kept.
         set_rt(dev, r.ring.surf);
-        clear(dev, CLEAR_TARGET);
         full_screen(dev, r.mask.tex, false);
-        set_rs(dev, RS_ALPHABLENDENABLE, 1);
-        set_rs(dev, RS_SRCBLEND, BLEND_ONE);
-        set_rs(dev, RS_DESTBLEND, BLEND_ONE);
-        set_rs(dev, RS_BLENDOP, BLENDOP_MAX);
-        for &(dx, dy) in &DISC[..DISC_BY_RADIUS[RADIUS]] {
-            draw_quad(dev, &quad(w, h, dx, dy));
+        clear(dev, CLEAR_TARGET);
+        max_blend(dev);
+        for &(dx, dy, s) in &ps::GLOW {
+            strength(dev, s);
+            draw_quad(dev, &quad(w, h, dx as f32, dy as f32));
         }
-        // The silhouette taken off again (destination minus source): a ring.
+        // The silhouette taken off again (destination minus source): what
+        // is left lies outside it.
+        strength(dev, 1.0);
         set_rs(dev, RS_BLENDOP, BLENDOP_REVSUBTRACT);
-        draw_quad(dev, &quad(w, h, 0, 0));
+        draw_quad(dev, &quad(w, h, 0.0, 0.0));
 
         // Over the scene, with the client's depth buffer where it can hide it.
         set_rt(dev, rt);
@@ -848,7 +855,7 @@ pub unsafe fn compose(dev: Ptr, at_end: bool) {
         set_rs(dev, RS_BLENDOP, BLENDOP_ADD);
         set_rs(dev, RS_SRCBLEND, BLEND_SRCALPHA);
         set_rs(dev, RS_DESTBLEND, BLEND_INVSRCALPHA);
-        draw_quad(dev, &quad(w, h, 0, 0));
+        draw_quad(dev, &quad(w, h, 0.0, 0.0));
 
         release(rt);
         release(ds);

@@ -1,13 +1,17 @@
-//! The units' outline, `unit_outline` in the ini:
+//! The units' outline, `unit_outline` in the ini, with the retail client's
+//! Outline Mode choices:
 //!
 //!   0  off (the default)
-//!   1  the living creatures a quest in your log still wants, the nearest
-//!      16 within 80 yards (pick.rs)
-//!   2  those, and your target and the unit under the mouse
+//!   1  quest objectives: the living creatures a quest in your log still
+//!      wants, the nearest 16 within 80 yards, in yellow (pick.rs)
+//!   2  quest objectives and the unit under the mouse (retail's default)
+//!   3  quest objectives, the unit under the mouse and the target
 //!
-//! Four times a second (from Present) it looks for what to outline. With
-//! nothing to outline (no quest in the log, none of their creatures in
-//! sight, and in 2 no target or mouseover either) it does nothing else: a
+//! The mouse's and the target's take their reaction's colour and start
+//! bright, then settle (pick::flash). Four times a second (from Present) it
+//! looks for what to outline, and at once when the mouse or the target
+//! changes. With nothing to outline (no quest in the log, none of their
+//! creatures in sight, nothing under the mouse) it does nothing else: a
 //! draw costs one flag read. So it can stay on in the ini on a character
 //! that never quests. With something to outline, each indexed draw is
 //! asked which model it belongs to (batch.rs, from the stack) and those of
@@ -140,8 +144,12 @@ static TIMED: AtomicBool = AtomicBool::new(false);
 const TIME_EVERY: u32 = 8;
 
 struct Pick {
-    /// The models to outline and their colours.
-    targets: Vec<(u32, [f32; 4])>,
+    /// The models to outline, their colours and flashes.
+    targets: Vec<pick::Outline>,
+    /// The unit under the mouse and the target, by GUID, and since when:
+    /// watched every frame, so that a new one is outlined at once.
+    mouseover: (u64, Instant),
+    target: (u64, Instant),
     /// A model seen in a draw: which of the targets it is or hangs from.
     owners: HashMap<u32, Option<usize>>,
     /// A creature's entry: whether a quest in the log wants it.
@@ -193,6 +201,8 @@ fn pick() -> MutexGuard<'static, Pick> {
     P.get_or_init(|| {
         Mutex::new(Pick {
             targets: Vec::new(),
+            mouseover: (0, Instant::now()),
+            target: (0, Instant::now()),
             owners: HashMap::new(),
             wanted: HashMap::new(),
             log_signature: 0,
@@ -276,10 +286,6 @@ fn object_manager() -> Option<u32> {
     mem::u32_at(slot.wrapping_add(TLS_MANAGER)).filter(|&m| m != 0)
 }
 
-fn u64_at(addr: u32) -> Option<u64> {
-    mem::read(addr, 8).and_then(|b| b.try_into().ok().map(u64::from_le_bytes))
-}
-
 fn model_of(obj: u32) -> Option<u32> {
     mem::u32_at(obj.wrapping_add(pick::OBJ_MODEL)).filter(|&m| m != 0)
 }
@@ -299,8 +305,8 @@ fn once(said: &AtomicBool, msg: impl FnOnce() -> String) {
 
 // ---- what to outline ----------------------------------------------------
 
-/// The models to outline now, and their colours.
-fn scan(mode: u32, p: &mut Pick) -> Vec<(u32, [f32; 4])> {
+/// The models to outline now, their colours and flashes.
+fn scan(mode: u32, p: &mut Pick) -> Vec<pick::Outline> {
     static SAID_POSITION: AtomicBool = AtomicBool::new(false);
     static SAID_NEAR: AtomicBool = AtomicBool::new(false);
     let mut found = Vec::new();
@@ -345,7 +351,6 @@ fn scan(mode: u32, p: &mut Pick) -> Vec<(u32, [f32; 4])> {
         p.wanted.clear();
     }
     let quests = pick::open_quests(&log);
-    let targets_me = |desc: u32| u64_at(desc.wrapping_add(pick::DESC_TARGET)) == Some(guid);
 
     let mgr = if quests.is_empty() {
         None
@@ -362,39 +367,64 @@ fn scan(mode: u32, p: &mut Pick) -> Vec<(u32, [f32; 4])> {
                 .entry(c.entry)
                 .or_insert_with(|| quests.iter().any(|&q| quest_wants(q, c.entry)));
             if let (true, Some(model)) = (wanted, model_of(c.obj)) {
-                let k = pick::kind(false, reaction(me, c.obj), targets_me(c.desc), true);
                 found.push(pick::Candidate {
                     model,
-                    color: pick::color(k),
+                    color: pick::color(pick::Kind::Quest),
                     distance: distance(c.obj),
                     always: false,
+                    flash: None,
                 });
             }
         }
     }
 
-    if mode >= 2 {
-        for at in [TARGET_GUID, MOUSEOVER_GUID] {
-            let Some(obj) = u64_at(at).and_then(unit) else {
-                continue;
-            };
-            let Some(model) = model_of(obj) else {
-                continue;
-            };
-            let desc = mem::u32_at(obj.wrapping_add(pick::OBJ_DESC)).unwrap_or(0);
-            let quest = pick::creatures(&Rpm, &[obj])
-                .first()
-                .is_some_and(|c| p.wanted.get(&c.entry) == Some(&true));
-            let k = pick::kind(obj == me, reaction(me, obj), targets_me(desc), quest);
-            found.push(pick::Candidate {
-                model,
-                color: pick::color(k),
-                distance: None,
-                always: true,
-            });
-        }
+    // As retail: 2 the unit under the mouse, 3 the target as well, in their
+    // reaction's colour and starting bright. The mouse's first: of the same
+    // unit, its colour and flash win.
+    let watched = [
+        (mode >= 2, p.mouseover, pick::MOUSEOVER_FADE),
+        (mode >= 3, p.target, pick::TARGET_FADE),
+    ];
+    for (on, (guid, since), fade) in watched {
+        let Some(obj) = on.then(|| unit(guid)).flatten() else {
+            continue;
+        };
+        let Some(model) = model_of(obj) else {
+            continue;
+        };
+        let k = pick::reaction_kind(reaction(me, obj), unflagged_player(obj));
+        found.push(pick::Candidate {
+            model,
+            color: pick::color(k),
+            distance: None,
+            always: true,
+            flash: Some((since, fade)),
+        });
     }
     pick::outlined(found)
+}
+
+/// Whether `obj` is a player (not ours to judge: the client's type) without
+/// the PvP flag.
+fn unflagged_player(obj: u32) -> bool {
+    let Some(desc) = mem::u32_at(obj.wrapping_add(pick::OBJ_DESC)) else {
+        return false;
+    };
+    let ty = mem::u32_at(desc.wrapping_add(pick::DESC_TYPE)).unwrap_or(0);
+    let flags = mem::u32_at(desc.wrapping_add(pick::DESC_UNIT_FLAGS)).unwrap_or(0);
+    ty & pick::TYPE_PLAYER != 0 && flags & pick::UNIT_FLAG_PVP == 0
+}
+
+/// The GUIDs under the mouse and targeted, in one read (they are 16 bytes
+/// apart).
+fn watched_guids() -> (u64, u64) {
+    let span = (TARGET_GUID - MOUSEOVER_GUID) as usize + 8;
+    mem::read(MOUSEOVER_GUID, span)
+        .map(|b| {
+            let at = |i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+            (at(0), at(span - 8))
+        })
+        .unwrap_or((0, 0))
 }
 
 /// Once a frame (Present): look again every SCAN_EVERY, and the log.
@@ -427,7 +457,22 @@ pub fn tick() {
         }
         TIMED.store(p.stats.frames.is_multiple_of(TIME_EVERY), Relaxed);
     }
-    if p.last_scan.is_some_and(|t| t.elapsed() < SCAN_EVERY) {
+    // The mouse and the target are looked at every frame (one read): a new
+    // one is outlined at once, not up to a quarter of a second later.
+    let mut changed = false;
+    if mode >= 2 {
+        let (mouseover, target) = watched_guids();
+        let now = Instant::now();
+        if mouseover != p.mouseover.0 {
+            p.mouseover = (mouseover, now);
+            changed = true;
+        }
+        if mode >= 3 && target != p.target.0 {
+            p.target = (target, now);
+            changed = true;
+        }
+    }
+    if !changed && p.last_scan.is_some_and(|t| t.elapsed() < SCAN_EVERY) {
         return;
     }
     p.last_scan = Some(Instant::now());
@@ -608,7 +653,7 @@ fn draw_color() -> Option<[f32; 4]> {
             if mem::u32_at(entry.wrapping_add(batch::ENTRY_MODEL)) != Some(model) {
                 return None;
             }
-            let models: Vec<u32> = p.targets.iter().map(|(m, _)| *m).collect();
+            let models: Vec<u32> = p.targets.iter().map(|t| t.model).collect();
             let o = batch::owner(model, &models, |m| {
                 mem::u32_at(m.wrapping_add(batch::MODEL_PARENT))
             });
@@ -616,7 +661,15 @@ fn draw_color() -> Option<[f32; 4]> {
             o
         }
     };
-    owner.map(|i| p.targets[i].1)
+    // Its strength now: settled, or still easing from a flash.
+    owner.map(|i| {
+        let t = &p.targets[i];
+        let mut c = t.color;
+        if let Some((since, fade)) = t.flash {
+            c[3] = pick::flash(c[3], since.elapsed().as_secs_f32(), fade);
+        }
+        c
+    })
 }
 
 unsafe extern "system" fn draw_indexed_primitive(

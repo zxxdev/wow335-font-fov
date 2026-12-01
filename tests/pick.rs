@@ -2,12 +2,13 @@
 //! a fake memory, the quest log read, and the colours chosen.
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use crate::pick::{
     BUCKET_SIZE, Candidate, DESC_ENTRY, DESC_HEALTH, DESC_TYPE, Kind, MAX_DISTANCE, MAX_OUTLINED,
-    MGR_BUCKETS, MGR_MASK, Mem, OBJ_DESC, QUEST_COMPLETE, QUEST_SLOT_WORDS, QUEST_SLOTS,
-    TYPE_PLAYER, TYPE_UNIT, color, creatures, distance, kind, log_signature, objects, open_quests,
-    outlined, plausible,
+    MGR_BUCKETS, MGR_MASK, MOUSEOVER_FADE, Mem, OBJ_DESC, Outline, QUEST_COMPLETE,
+    QUEST_SLOT_WORDS, QUEST_SLOTS, SETTLED, TARGET_FADE, TYPE_PLAYER, TYPE_UNIT, color, creatures,
+    distance, flash, log_signature, objects, open_quests, outlined, plausible, reaction_kind,
 };
 
 /// Memory as a map of words; whatever is not in it cannot be read.
@@ -154,31 +155,54 @@ fn a_log_that_changes_changes_its_signature() {
 }
 
 #[test]
-fn the_most_telling_kind_wins() {
-    assert_eq!(kind(true, 4, false, true), Kind::Me);
-    assert_eq!(kind(false, 1, true, true), Kind::AttacksMe);
-    // A friendly unit targeting the player is not attacking.
-    assert_eq!(kind(false, 5, true, true), Kind::Quest);
-    assert_eq!(kind(false, 2, false, true), Kind::Quest);
-    assert_eq!(kind(false, 4, false, false), Kind::Friendly);
-    assert_eq!(kind(false, 2, false, false), Kind::Other);
+fn reactions_as_retail() {
+    assert_eq!(reaction_kind(0, false), Kind::Hostile);
+    assert_eq!(reaction_kind(1, true), Kind::Hostile);
+    assert_eq!(reaction_kind(2, false), Kind::Neutral);
+    assert_eq!(reaction_kind(3, true), Kind::Neutral);
+    assert_eq!(reaction_kind(4, false), Kind::Friendly);
+    // A friendly player not flagged for PvP is blue.
+    assert_eq!(reaction_kind(5, true), Kind::Unflagged);
 }
 
 #[test]
-fn attacking_is_red_and_a_quest_yellow() {
-    let red = color(Kind::AttacksMe);
-    let quest = color(Kind::Quest);
-    assert!(red[0] > 0.9 && red[1] < 0.2);
-    assert!(quest[0] > 0.9 && quest[1] > 0.8 && quest[2] < 0.2);
+fn hostile_red_friendly_green_quest_yellow_unflagged_blue() {
+    let [r, g, b, _] = color(Kind::Hostile);
+    assert!(r > 0.9 && g < 0.2 && b < 0.2);
+    let [r, g, b, _] = color(Kind::Friendly);
+    assert!(g > 0.9 && r < 0.3 && b < 0.3);
+    let [r, g, b, _] = color(Kind::Quest);
+    assert!(r > 0.9 && g > 0.7 && b < 0.1);
+    let [r, _, b, _] = color(Kind::Unflagged);
+    assert!(b > 0.9 && r < 0.3);
     for k in [
-        Kind::Me,
-        Kind::AttacksMe,
         Kind::Quest,
+        Kind::Hostile,
+        Kind::Neutral,
         Kind::Friendly,
-        Kind::Other,
+        Kind::Unflagged,
     ] {
-        assert_eq!(color(k)[3], 1.0);
+        assert_eq!(color(k)[3], SETTLED);
     }
+}
+
+#[test]
+fn a_flash_starts_full_and_settles() {
+    assert_eq!(flash(SETTLED, 0.0, MOUSEOVER_FADE), 1.0);
+    let half = flash(SETTLED, MOUSEOVER_FADE / 2.0, MOUSEOVER_FADE);
+    assert!(half < 1.0 && half > SETTLED);
+    assert_eq!(flash(SETTLED, MOUSEOVER_FADE, MOUSEOVER_FADE), SETTLED);
+    assert_eq!(flash(SETTLED, 60.0, TARGET_FADE), SETTLED);
+    // Never brighter than full nor dimmer than settled, and only easing.
+    let mut last = 1.0;
+    for i in 0..=100 {
+        let a = flash(SETTLED, i as f32 * TARGET_FADE / 100.0, TARGET_FADE);
+        assert!((SETTLED..=1.0).contains(&a));
+        assert!(a <= last + 1e-6);
+        last = a;
+    }
+    assert_eq!(flash(SETTLED, 0.1, 0.0), SETTLED);
+    assert_eq!(flash(SETTLED, f32::NAN, 0.5), SETTLED);
 }
 
 const A: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
@@ -190,7 +214,13 @@ fn at(model: u32, color: [f32; 4], distance: Option<f32>) -> Candidate {
         color,
         distance,
         always: false,
+        flash: None,
     }
+}
+
+/// An outlined list as (model, colour).
+fn pairs(o: &[Outline]) -> Vec<(u32, [f32; 4])> {
+    o.iter().map(|o| (o.model, o.color)).collect()
 }
 
 #[test]
@@ -201,7 +231,7 @@ fn outlined_keeps_one_of_each_model_in_a_fixed_order() {
         at(0x30, B, None),
         at(0, A, None),
     ]);
-    assert_eq!(o, vec![(0x10, B), (0x30, A)]);
+    assert_eq!(pairs(&o), vec![(0x10, B), (0x30, A)]);
     let many = (1..=100u32).map(|m| at(m, A, None)).collect();
     assert_eq!(outlined(many).len(), MAX_OUTLINED);
 }
@@ -212,32 +242,45 @@ fn the_nearest_are_kept_and_none_too_far() {
         .map(|m| at(m, A, Some(m as f32 * 3.0)))
         .collect();
     found.reverse();
-    let o: Vec<u32> = outlined(found).iter().map(|(m, _)| *m).collect();
+    let o: Vec<u32> = outlined(found).iter().map(|o| o.model).collect();
     assert_eq!(o, (1..=MAX_OUTLINED as u32).collect::<Vec<_>>());
     let far = outlined(vec![
         at(1, A, Some(MAX_DISTANCE + 1.0)),
         at(2, A, Some(5.0)),
     ]);
-    assert_eq!(far, vec![(2, A)]);
+    assert_eq!(pairs(&far), vec![(2, A)]);
     // Of the same model, the nearest's colour.
     assert_eq!(
-        outlined(vec![at(7, A, Some(30.0)), at(7, B, Some(10.0))]),
+        pairs(&outlined(vec![at(7, A, Some(30.0)), at(7, B, Some(10.0))])),
         vec![(7, B)]
     );
 }
 
 #[test]
-fn the_target_is_kept_however_far_and_unknown_distances_come_last() {
+fn the_mouse_wins_however_far_and_keeps_its_flash() {
+    let since = Instant::now();
     let mut found: Vec<Candidate> = (1..=40u32).map(|m| at(m, A, Some(5.0))).collect();
+    // The unit under the mouse is also a quest objective (model 3).
+    found.push(Candidate {
+        model: 3,
+        color: B,
+        distance: None,
+        always: true,
+        flash: Some((since, MOUSEOVER_FADE)),
+    });
     found.push(Candidate {
         model: 999,
         color: B,
         distance: None,
         always: true,
+        flash: Some((since, TARGET_FADE)),
     });
     found.push(at(500, A, None));
     let o = outlined(found);
-    assert!(o.contains(&(999, B)));
-    assert!(!o.iter().any(|(m, _)| *m == 500));
+    let three = o.iter().find(|o| o.model == 3).unwrap();
+    assert_eq!(three.color, B);
+    assert_eq!(three.flash, Some((since, MOUSEOVER_FADE)));
+    assert!(o.iter().any(|o| o.model == 999));
+    assert!(!o.iter().any(|o| o.model == 500));
     assert_eq!(o.len(), MAX_OUTLINED);
 }
