@@ -171,9 +171,10 @@ fn probe() {
         None => s.seen.draw(),
         Some(ctx) => {
             // [ctx+0x50] the draw list's entry, [ctx+0x60] the model: one read.
-            let fields = mem::read(ctx.wrapping_add(batch::CONTEXT_ENTRY), 0x14);
+            let span = (batch::CONTEXT_MODEL - batch::CONTEXT_ENTRY) as usize;
+            let fields = mem::read(ctx.wrapping_add(batch::CONTEXT_ENTRY), span + 4);
             let (entry, model) = match fields {
-                Some(b) => (word(&b, 0), word(&b, 4)),
+                Some(b) => (word(&b, 0), word(&b, span / 4)),
                 None => (0, 0),
             };
             let listed = mem::u32_at(entry.wrapping_add(batch::ENTRY_MODEL));
