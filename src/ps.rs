@@ -13,10 +13,12 @@
 //! swizzle in bits 16-23 (0x00e4_0000 .xyzw, 0x0000_0000 .x, 0x0055_0000
 //! .y) and 0x0100_0000 for a negation.
 
-/// How much nearer than the unit the ring is put, in yards: the ground
-/// just in front of a unit's feet is nearer than its feet, and without
-/// this it would cut the bottom of the ring off.
-pub const RING_LEAD_YARDS: f32 = 1.0;
+/// How much nearer than the unit the ring is put, in yards: what stands
+/// right in front of it, the ground at its feet and the grass around it,
+/// writes its depth like a wall, and would cut the ring into specks (seen
+/// in the game around a wolf in Northshire's grass at 1 yard). A tree or a
+/// wall further in front still hides it.
+pub const RING_LEAD_YARDS: f32 = 3.0;
 /// The camera's near plane when the client's cannot be read.
 pub const NEAR_DEFAULT: f32 = 0.2;
 
@@ -25,8 +27,12 @@ pub const NEAR_DEFAULT: f32 = 0.2;
 /// With a far plane well past the units, a depth buffer holds about
 /// maxZ (1 - near / distance), so u = maxZ - d is maxZ near / distance, and
 /// a yard nearer is maxZ near / distance^2 = u^2 / (maxZ near) of depth:
-/// the same lead in yards at any distance is k u^2 with
-/// k = lead / (maxZ near).
+/// a lead in yards is k u^2 with k = lead / (maxZ near). That is the
+/// slope at the unit; over the whole lead the depth bends, and the lead
+/// comes out as lead * distance / (distance + lead), half of it at its own
+/// distance, and the far plane takes about (1 - distance / far)^2 off it
+/// far off: never more than asked for, most of it from 10 to 100 yards
+/// (tests/ps.rs).
 pub fn lead_factor(max_z: f32, near: f32) -> f32 {
     let near = if near.is_finite() && near > 0.0 {
         near

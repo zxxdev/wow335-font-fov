@@ -144,26 +144,35 @@ fn ring_depth(d: f32, max_z: f32, k: f32) -> f32 {
     d - k * u * u
 }
 
-#[test]
-fn the_ring_is_put_about_a_yard_nearer_at_any_distance() {
+/// How many yards nearer the ring's depth is than a unit at `distance`.
+fn lead_at(distance: f32) -> f32 {
     let (near, far, max_z) = (0.2, 1000.0, 0.94);
     let k = lead_factor(max_z, near);
-    for distance in [3.0f32, 10.0, 30.0, 60.0, 100.0] {
-        let d = depth(distance, near, far, max_z);
-        let ring = ring_depth(d, max_z, k);
-        // The distance whose depth the ring now has, by bisection.
-        let (mut lo, mut hi) = (near, distance);
-        for _ in 0..60 {
-            let mid = 0.5 * (lo + hi);
-            if depth(mid, near, far, max_z) < ring {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
+    let d = depth(distance, near, far, max_z);
+    let ring = ring_depth(d, max_z, k);
+    // The distance whose depth the ring now has, by bisection.
+    let (mut lo, mut hi) = (near, distance);
+    for _ in 0..60 {
+        let mid = 0.5 * (lo + hi);
+        if depth(mid, near, far, max_z) < ring {
+            lo = mid;
+        } else {
+            hi = mid;
         }
-        let lead = distance - lo;
+    }
+    distance - lo
+}
+
+#[test]
+fn the_ring_is_put_most_of_the_lead_nearer_and_never_more() {
+    let b = RING_LEAD_YARDS;
+    for distance in [3.0f32, 5.0, 10.0, 30.0, 60.0, 100.0] {
+        let lead = lead_at(distance);
+        // Less up close (lead * distance / (distance + lead)) and a little
+        // less far off (the far plane), as ps::lead_factor says.
+        let least = if distance < 10.0 { 0.4 } else { 0.6 };
         assert!(
-            (lead - RING_LEAD_YARDS).abs() < 0.35 * RING_LEAD_YARDS,
+            lead >= least * b && lead <= b,
             "{distance} yards: {lead} nearer"
         );
     }
