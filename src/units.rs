@@ -242,7 +242,11 @@ pub fn hooks() -> Vec<(usize, usize)> {
 /// `unit_outline` as a whole mode, 0 for anything not a positive number.
 fn mode() -> u32 {
     let m = settings::UNIT_OUTLINE.get();
-    if m.is_finite() && m > 0.0 { m as u32 } else { 0 }
+    if m.is_finite() && m > 0.0 {
+        m as u32
+    } else {
+        0
+    }
 }
 
 // ---- the client's memory and functions ---------------------------------
@@ -459,8 +463,7 @@ pub fn tick() {
         static SAID: AtomicBool = AtomicBool::new(false);
         if mode != 0 {
             once(&SAID, || {
-                "unit_outline: was 0 when the game started; restart the game to turn it on"
-                    .into()
+                "unit_outline: was 0 when the game started; restart the game to turn it on".into()
             });
         }
         return;
