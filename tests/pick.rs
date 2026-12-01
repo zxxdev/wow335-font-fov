@@ -214,7 +214,10 @@ fn the_nearest_are_kept_and_none_too_far() {
     found.reverse();
     let o: Vec<u32> = outlined(found).iter().map(|(m, _)| *m).collect();
     assert_eq!(o, (1..=MAX_OUTLINED as u32).collect::<Vec<_>>());
-    let far = outlined(vec![at(1, A, Some(MAX_DISTANCE + 1.0)), at(2, A, Some(5.0))]);
+    let far = outlined(vec![
+        at(1, A, Some(MAX_DISTANCE + 1.0)),
+        at(2, A, Some(5.0)),
+    ]);
     assert_eq!(far, vec![(2, A)]);
     // Of the same model, the nearest's colour.
     assert_eq!(

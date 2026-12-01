@@ -300,8 +300,7 @@ fn scan(mode: u32, p: &mut Pick) -> Vec<(u32, [f32; 4])> {
             "unit_outline: the player is at {:.1} {:.1} {:.1}; the nearest are outlined",
             h[0], h[1], h[2]
         ),
-        None => "unit_outline: the player's position does not read; not sorted by distance"
-            .into(),
+        None => "unit_outline: the player's position does not read; not sorted by distance".into(),
     });
     let distance = |obj: u32| {
         let there = position(obj).filter(|&t| pick::plausible(t))?;

@@ -211,7 +211,11 @@ pub fn outlined(mut found: Vec<Candidate>) -> Vec<(u32, [f32; 4])> {
         )
     };
     // A stable sort keeps the order found among equals.
-    found.sort_by(|a, b| key(a).partial_cmp(&key(b)).unwrap_or(std::cmp::Ordering::Equal));
+    found.sort_by(|a, b| {
+        key(a)
+            .partial_cmp(&key(b))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     let mut out: Vec<(u32, [f32; 4])> = Vec::new();
     for c in found {
         let near = c.always || c.distance.is_none_or(|d| d <= MAX_DISTANCE);

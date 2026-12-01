@@ -211,7 +211,10 @@ struct Res {
 
 impl Res {
     fn occludes(&self) -> bool {
-        self.big_depth.surf != 0 && self.depth.surf != 0 && self.depth_copy != 0 && self.ring_ps != 0
+        self.big_depth.surf != 0
+            && self.depth.surf != 0
+            && self.depth_copy != 0
+            && self.ring_ps != 0
     }
 }
 
@@ -542,10 +545,7 @@ pub unsafe fn stamp(
         set_ds(dev, r.big_depth.surf);
         set_viewport(dev, &big_vp);
         if first {
-            clear(
-                dev,
-                CLEAR_TARGET | if occludes { CLEAR_ZBUFFER } else { 0 },
-            );
+            clear(dev, CLEAR_TARGET | if occludes { CLEAR_ZBUFFER } else { 0 });
         }
         // Against the other stamps only: the nearest unit's colour wins.
         set_rs(dev, RS_ZENABLE, occludes as u32);
