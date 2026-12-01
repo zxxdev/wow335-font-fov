@@ -544,9 +544,6 @@ pub unsafe fn stamp(
         set_rt(dev, r.big.surf);
         set_ds(dev, r.big_depth.surf);
         set_viewport(dev, &big_vp);
-        if first {
-            clear(dev, CLEAR_TARGET | if occludes { CLEAR_ZBUFFER } else { 0 });
-        }
         // Against the other stamps only: the nearest unit's colour wins.
         set_rs(dev, RS_ZENABLE, occludes as u32);
         set_rs(dev, RS_ZWRITEENABLE, occludes as u32);
@@ -559,6 +556,11 @@ pub unsafe fn stamp(
         set_rs(dev, RS_COLORWRITEENABLE, 0xf);
         set_rs(dev, RS_SCISSORTESTENABLE, 0);
         set_rs(dev, RS_SRGBWRITEENABLE, 0);
+        // After the states: a clear keeps to the scissor rectangle when the
+        // client has one on.
+        if first {
+            clear(dev, CLEAR_TARGET | if occludes { CLEAR_ZBUFFER } else { 0 });
+        }
         let c1 = [alpha_ref.min(255) as f32 / 255.0, 0.0, 0.0, 0.0];
         let set_c = dev!(SET_PS_CONSTANT_F, fn(u32, *const f32, u32) -> HRESULT);
         set_c(dev, 0, color.as_ptr(), 1);
@@ -716,6 +718,8 @@ pub unsafe fn compose(dev: Ptr) {
                 draw_quad(dev, &quad(w, h, dx, dy));
             }
             set_ds(dev, 0);
+            // Before the next clear, which some implementations mask.
+            set_rs(dev, RS_COLORWRITEENABLE, 0xf);
         }
 
         // Spread: the mask shifted over the disc, the brightest kept.
