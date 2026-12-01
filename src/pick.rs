@@ -152,6 +152,8 @@ pub struct Candidate {
     pub distance: Option<f32>,
     /// The target and the unit under the mouse: outlined however far.
     pub always: bool,
+    /// A quest objective.
+    pub quest: bool,
     /// Since when it is under the mouse or targeted, and how long its flash
     /// takes to settle (`flash`).
     pub flash: Option<(Instant, f32)>,
@@ -240,7 +242,14 @@ pub fn flash(settled: f32, elapsed: f32, fade: f32) -> f32 {
 /// the nearest (those of unknown distance after, as found), none past
 /// MAX_DISTANCE, one of each model, at most MAX_OUTLINED; returned in a
 /// fixed order, so that the same units in sight give the same list.
+///
+/// A quest objective under the mouse or targeted stays yellow, as in the
+/// retail client: of the mouse it takes only the flash.
 pub fn outlined(mut found: Vec<Candidate>) -> Vec<Outline> {
+    let quests: Vec<u32> = found.iter().filter(|c| c.quest).map(|c| c.model).collect();
+    for c in found.iter_mut().filter(|c| c.always && quests.contains(&c.model)) {
+        c.color = color(Kind::Quest);
+    }
     let key = |c: &Candidate| {
         (
             !c.always,

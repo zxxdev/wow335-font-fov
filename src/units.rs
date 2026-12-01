@@ -372,6 +372,7 @@ fn scan(mode: u32, p: &mut Pick) -> Vec<pick::Outline> {
                     color: pick::color(pick::Kind::Quest),
                     distance: distance(c.obj),
                     always: false,
+                    quest: true,
                     flash: None,
                 });
             }
@@ -379,8 +380,9 @@ fn scan(mode: u32, p: &mut Pick) -> Vec<pick::Outline> {
     }
 
     // As retail: 2 the unit under the mouse, 3 the target as well, in their
-    // reaction's colour and starting bright. The mouse's first: of the same
-    // unit, its colour and flash win.
+    // reaction's colour (a quest objective's stays yellow: pick::outlined)
+    // and starting bright. The mouse's first: of the same unit, its flash
+    // wins.
     let watched = [
         (mode >= 2, p.mouseover, pick::MOUSEOVER_FADE),
         (mode >= 3, p.target, pick::TARGET_FADE),
@@ -398,6 +400,7 @@ fn scan(mode: u32, p: &mut Pick) -> Vec<pick::Outline> {
             color: pick::color(k),
             distance: None,
             always: true,
+            quest: false,
             flash: Some((since, fade)),
         });
     }

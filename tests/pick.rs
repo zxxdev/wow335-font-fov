@@ -214,7 +214,20 @@ fn at(model: u32, color: [f32; 4], distance: Option<f32>) -> Candidate {
         color,
         distance,
         always: false,
+        quest: false,
         flash: None,
+    }
+}
+
+/// The unit under the mouse (or targeted), in colour `color`.
+fn under_mouse(model: u32, color: [f32; 4], since: Instant, fade: f32) -> Candidate {
+    Candidate {
+        model,
+        color,
+        distance: None,
+        always: true,
+        quest: false,
+        flash: Some((since, fade)),
     }
 }
 
@@ -260,21 +273,8 @@ fn the_nearest_are_kept_and_none_too_far() {
 fn the_mouse_wins_however_far_and_keeps_its_flash() {
     let since = Instant::now();
     let mut found: Vec<Candidate> = (1..=40u32).map(|m| at(m, A, Some(5.0))).collect();
-    // The unit under the mouse is also a quest objective (model 3).
-    found.push(Candidate {
-        model: 3,
-        color: B,
-        distance: None,
-        always: true,
-        flash: Some((since, MOUSEOVER_FADE)),
-    });
-    found.push(Candidate {
-        model: 999,
-        color: B,
-        distance: None,
-        always: true,
-        flash: Some((since, TARGET_FADE)),
-    });
+    found.push(under_mouse(3, B, since, MOUSEOVER_FADE));
+    found.push(under_mouse(999, B, since, TARGET_FADE));
     found.push(at(500, A, None));
     let o = outlined(found);
     let three = o.iter().find(|o| o.model == 3).unwrap();
@@ -283,4 +283,36 @@ fn the_mouse_wins_however_far_and_keeps_its_flash() {
     assert!(o.iter().any(|o| o.model == 999));
     assert!(!o.iter().any(|o| o.model == 500));
     assert_eq!(o.len(), MAX_OUTLINED);
+}
+
+#[test]
+fn a_quest_objective_under_the_mouse_stays_yellow_and_flashes() {
+    let since = Instant::now();
+    let quest = |model| Candidate {
+        quest: true,
+        color: color(Kind::Quest),
+        ..at(model, A, Some(10.0))
+    };
+    let red = color(Kind::Hostile);
+    // The mouse over quest objective 3; and over 8, which is no objective.
+    let o = outlined(vec![
+        quest(3),
+        quest(4),
+        under_mouse(3, red, since, MOUSEOVER_FADE),
+        under_mouse(8, red, since, MOUSEOVER_FADE),
+    ]);
+    let three = o.iter().find(|o| o.model == 3).unwrap();
+    assert_eq!(three.color, color(Kind::Quest));
+    assert_eq!(three.flash, Some((since, MOUSEOVER_FADE)));
+    let eight = o.iter().find(|o| o.model == 8).unwrap();
+    assert_eq!(eight.color, red);
+    // Even a quest objective too far to be outlined of itself.
+    let far = outlined(vec![
+        Candidate {
+            distance: Some(MAX_DISTANCE * 2.0),
+            ..quest(5)
+        },
+        under_mouse(5, red, since, MOUSEOVER_FADE),
+    ]);
+    assert_eq!(pairs(&far), vec![(5, color(Kind::Quest))]);
 }
