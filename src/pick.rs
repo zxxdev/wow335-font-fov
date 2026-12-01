@@ -247,7 +247,10 @@ pub fn flash(settled: f32, elapsed: f32, fade: f32) -> f32 {
 /// retail client: of the mouse it takes only the flash.
 pub fn outlined(mut found: Vec<Candidate>) -> Vec<Outline> {
     let quests: Vec<u32> = found.iter().filter(|c| c.quest).map(|c| c.model).collect();
-    for c in found.iter_mut().filter(|c| c.always && quests.contains(&c.model)) {
+    for c in found
+        .iter_mut()
+        .filter(|c| c.always && quests.contains(&c.model))
+    {
         c.color = color(Kind::Quest);
     }
     let key = |c: &Candidate| {
