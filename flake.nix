@@ -174,6 +174,7 @@
         fileset = lib.fileset.unions [
           ./tests
           ./src/atlas.rs
+          ./src/batch.rs
           ./src/glyph.rs
           ./src/coverage.rs
           ./src/fov.rs
