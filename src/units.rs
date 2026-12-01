@@ -7,8 +7,8 @@
 //!   2  quest objectives and the unit under the mouse (retail's default)
 //!   3  quest objectives, the unit under the mouse and the target
 //!
-//! The mouse's and the target's take their reaction's colour and start
-//! bright, then settle (pick::flash). Four times a second (from Present) it
+//! The mouse's and the target's take the colour the client's own target
+//! frame gives them, and start bright, then settle (pick::flash). Four times a second (from Present) it
 //! looks for what to outline, and at once when the mouse or the target
 //! changes. With nothing to outline (no quest in the log, none of their
 //! creatures in sight, nothing under the mouse) it does nothing else: a
@@ -20,14 +20,15 @@
 //! Nothing of the client's code is patched: DrawIndexedPrimitive and
 //! EndScene are entries in the device's copied vtable (lib.rs), and the
 //! vertex shader set is seen from the hook phi.rs already has; the ring
-//! goes in at the interface's first draw (`interface_begins`). Nothing of the client's memory is written. The stack is this
-//! thread's own and is read directly; so are the batch contexts, once the
-//! system has said their memory is readable (`context_fields`); the rest
-//! of the client's heap through ReadProcessMemory (mem.rs). The client's own functions
-//! are called, from its own thread, for what it alone knows: the player's
-//! GUID (0x4d3790), an object from a GUID (0x4d4db0), how one unit reacts
-//! to another (0x7251c0), and whether a quest wants a creature (0x5e2370,
-//! the question its tooltips ask). Before any of it, the bytes this relies
+//! goes in at the interface's first draw (`interface_begins`). Nothing of
+//! the client's memory is written. The stack is this thread's own and is
+//! read directly; so are the batch contexts, once the system has said their
+//! memory is readable (`context_fields`); the rest of the client's heap
+//! through ReadProcessMemory (mem.rs). The client's own functions are
+//! called, from its own thread, for what it alone knows: the player's GUID
+//! (0x4d3790), an object from a GUID (0x4d4db0), a unit's colour in the
+//! target frame (0x521bf0), and whether a quest wants a creature
+//! (0x5e2370, the question its tooltips ask). Before any of it, the bytes this relies
 //! on are compared with build 12340's: another build, or a client patched
 //! there, and it stays off (one line in the log).
 
@@ -84,20 +85,20 @@ const CODE: [(u32, &[u8]); 6] = [
             0x55, 0x8b, 0xec, 0xb8, 0x24, 0x10, 0x00, 0x00, 0xe8, 0xd3, 0x97, 0xe2, 0xff,
         ],
     ),
-    // A unit's reaction to another, __thiscall-like with the other on the
-    // stack: push ebp; mov ebp,esp; sub esp,0x10; push ebx; push edi;
-    // mov edi,[ebp+8].
+    // The colour the target frame gives a unit (behind Lua's
+    // UnitSelectionColor, 0x60da00): push ebp; mov ebp,esp; push ecx;
+    // mov ecx,[0xbd0cb4]; test cl,1 (its colour table made yet?).
     (
-        REACTION,
+        SELECTION_COLOR,
         &[
-            0x55, 0x8b, 0xec, 0x83, 0xec, 0x10, 0x53, 0x57, 0x8b, 0x7d, 0x08,
+            0x55, 0x8b, 0xec, 0x51, 0x8b, 0x0d, 0xb4, 0x0c, 0xbd, 0x00, 0xf6, 0xc1, 0x01,
         ],
     ),
 ];
 const GET_OBJECT: u32 = 0x004d_4db0;
 const ACTIVE_PLAYER: u32 = 0x004d_3790;
 const QUEST_WANTS: u32 = 0x005e_2370;
-const REACTION: u32 = 0x0072_51c0;
+const SELECTION_COLOR: u32 = 0x0052_1bf0;
 /// Where the object manager's thread-local slot is found.
 const TLS_INDEX: u32 = 0x00d4_39bc;
 const TLS_MANAGER: u32 = 8;
@@ -258,10 +259,20 @@ fn unit(guid: u64) -> Option<u32> {
     object(guid, pick::TYPE_UNIT).or_else(|| object(guid, pick::TYPE_PLAYER))
 }
 
-fn reaction(me: u32, other: u32) -> i32 {
-    let f: unsafe extern "fastcall" fn(u32, u32, u32) -> i32 =
-        unsafe { std::mem::transmute(REACTION as usize) };
-    unsafe { f(me, 0, other) }
+/// The colour the client's target frame would give the unit `guid`,
+/// 0xAARRGGBB: __cdecl (const GUID*, colour out, 0), as Lua's
+/// UnitSelectionColor calls it. It weighs what the frame weighs (the unit's
+/// reaction to the player, not the player's to it, a tapped unit, a player
+/// not flagged for PvP), so the outline agrees with the frame.
+fn selection_color(guid: u64) -> Option<u32> {
+    if guid == 0 {
+        return None;
+    }
+    let f: unsafe extern "C" fn(*const u64, *mut u32, u32) -> u32 =
+        unsafe { std::mem::transmute(SELECTION_COLOR as usize) };
+    let mut argb = 0u32;
+    unsafe { f(&guid, &mut argb, 0) };
+    (argb != 0).then_some(argb)
 }
 
 fn quest_wants(quest: u32, entry: u32) -> bool {
@@ -369,7 +380,7 @@ fn scan(mode: u32, p: &mut Pick) -> Vec<pick::Outline> {
             if let (true, Some(model)) = (wanted, model_of(c.obj)) {
                 found.push(pick::Candidate {
                     model,
-                    color: pick::color(pick::Kind::Quest),
+                    color: pick::QUEST,
                     distance: distance(c.obj),
                     always: false,
                     quest: true,
@@ -379,10 +390,10 @@ fn scan(mode: u32, p: &mut Pick) -> Vec<pick::Outline> {
         }
     }
 
-    // As retail: 2 the unit under the mouse, 3 the target as well, in their
-    // reaction's colour (a quest objective's stays yellow: pick::outlined)
-    // and starting bright. The mouse's first: of the same unit, its flash
-    // wins.
+    // As retail: 2 the unit under the mouse, 3 the target as well, in the
+    // colour of the client's own target frame (a quest objective's stays
+    // yellow: pick::outlined) and starting bright. The mouse's first: of the
+    // same unit, its flash wins.
     let watched = [
         (mode >= 2, p.mouseover, pick::MOUSEOVER_FADE),
         (mode >= 3, p.target, pick::TARGET_FADE),
@@ -394,10 +405,11 @@ fn scan(mode: u32, p: &mut Pick) -> Vec<pick::Outline> {
         let Some(model) = model_of(obj) else {
             continue;
         };
-        let k = pick::reaction_kind(reaction(me, obj), unflagged_player(obj));
+        // Neutral yellow if the client gives no colour.
+        let color = selection_color(guid).map_or([1.0, 1.0, 0.0, pick::SETTLED], pick::selection);
         found.push(pick::Candidate {
             model,
-            color: pick::color(k),
+            color,
             distance: None,
             always: true,
             quest: false,
@@ -405,17 +417,6 @@ fn scan(mode: u32, p: &mut Pick) -> Vec<pick::Outline> {
         });
     }
     pick::outlined(found)
-}
-
-/// Whether `obj` is a player (not ours to judge: the client's type) without
-/// the PvP flag.
-fn unflagged_player(obj: u32) -> bool {
-    let Some(desc) = mem::u32_at(obj.wrapping_add(pick::OBJ_DESC)) else {
-        return false;
-    };
-    let ty = mem::u32_at(desc.wrapping_add(pick::DESC_TYPE)).unwrap_or(0);
-    let flags = mem::u32_at(desc.wrapping_add(pick::DESC_UNIT_FLAGS)).unwrap_or(0);
-    ty & pick::TYPE_PLAYER != 0 && flags & pick::UNIT_FLAG_PVP == 0
 }
 
 /// The GUIDs under the mouse and targeted, in one read (they are 16 bytes

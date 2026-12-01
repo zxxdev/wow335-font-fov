@@ -5,10 +5,10 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use crate::pick::{
-    BUCKET_SIZE, Candidate, DESC_ENTRY, DESC_HEALTH, DESC_TYPE, Kind, MAX_DISTANCE, MAX_OUTLINED,
-    MGR_BUCKETS, MGR_MASK, MOUSEOVER_FADE, Mem, OBJ_DESC, Outline, QUEST_COMPLETE,
-    QUEST_SLOT_WORDS, QUEST_SLOTS, SETTLED, TARGET_FADE, TYPE_PLAYER, TYPE_UNIT, color, creatures,
-    distance, flash, log_signature, objects, open_quests, outlined, plausible, reaction_kind,
+    BUCKET_SIZE, Candidate, DESC_ENTRY, DESC_HEALTH, DESC_TYPE, MAX_DISTANCE, MAX_OUTLINED,
+    MGR_BUCKETS, MGR_MASK, MOUSEOVER_FADE, Mem, OBJ_DESC, Outline, QUEST, QUEST_COMPLETE,
+    QUEST_SLOT_WORDS, QUEST_SLOTS, SETTLED, TARGET_FADE, TYPE_PLAYER, TYPE_UNIT, creatures,
+    distance, flash, log_signature, objects, open_quests, outlined, plausible, selection,
 };
 
 /// Memory as a map of words; whatever is not in it cannot be read.
@@ -155,35 +155,23 @@ fn a_log_that_changes_changes_its_signature() {
 }
 
 #[test]
-fn reactions_as_retail() {
-    assert_eq!(reaction_kind(0, false), Kind::Hostile);
-    assert_eq!(reaction_kind(1, true), Kind::Hostile);
-    assert_eq!(reaction_kind(2, false), Kind::Neutral);
-    assert_eq!(reaction_kind(3, true), Kind::Neutral);
-    assert_eq!(reaction_kind(4, false), Kind::Friendly);
-    // A friendly player not flagged for PvP is blue.
-    assert_eq!(reaction_kind(5, true), Kind::Unflagged);
+fn the_target_frames_colour_is_read_as_argb() {
+    // As the client's Lua UnitSelectionColor reads it: red the third byte,
+    // green the second, blue the first.
+    assert_eq!(selection(0xffff_0000), [1.0, 0.0, 0.0, SETTLED]);
+    assert_eq!(selection(0xffff_ff00), [1.0, 1.0, 0.0, SETTLED]);
+    assert_eq!(selection(0xff00_ff00), [0.0, 1.0, 0.0, SETTLED]);
+    assert_eq!(selection(0xff00_00ff), [0.0, 0.0, 1.0, SETTLED]);
+    let [r, g, b, a] = selection(0x0080_4020);
+    assert!((r - 0.502).abs() < 0.01 && (g - 0.251).abs() < 0.01 && (b - 0.125).abs() < 0.01);
+    assert_eq!(a, SETTLED);
 }
 
 #[test]
-fn hostile_red_friendly_green_quest_yellow_unflagged_blue() {
-    let [r, g, b, _] = color(Kind::Hostile);
-    assert!(r > 0.9 && g < 0.2 && b < 0.2);
-    let [r, g, b, _] = color(Kind::Friendly);
-    assert!(g > 0.9 && r < 0.3 && b < 0.3);
-    let [r, g, b, _] = color(Kind::Quest);
+fn a_quest_objective_is_yellow() {
+    let [r, g, b, a] = QUEST;
     assert!(r > 0.9 && g > 0.7 && b < 0.1);
-    let [r, _, b, _] = color(Kind::Unflagged);
-    assert!(b > 0.9 && r < 0.3);
-    for k in [
-        Kind::Quest,
-        Kind::Hostile,
-        Kind::Neutral,
-        Kind::Friendly,
-        Kind::Unflagged,
-    ] {
-        assert_eq!(color(k)[3], SETTLED);
-    }
+    assert_eq!(a, SETTLED);
 }
 
 #[test]
@@ -290,10 +278,10 @@ fn a_quest_objective_under_the_mouse_stays_yellow_and_flashes() {
     let since = Instant::now();
     let quest = |model| Candidate {
         quest: true,
-        color: color(Kind::Quest),
+        color: QUEST,
         ..at(model, A, Some(10.0))
     };
-    let red = color(Kind::Hostile);
+    let red = selection(0xffff_0000);
     // The mouse over quest objective 3; and over 8, which is no objective.
     let o = outlined(vec![
         quest(3),
@@ -302,7 +290,7 @@ fn a_quest_objective_under_the_mouse_stays_yellow_and_flashes() {
         under_mouse(8, red, since, MOUSEOVER_FADE),
     ]);
     let three = o.iter().find(|o| o.model == 3).unwrap();
-    assert_eq!(three.color, color(Kind::Quest));
+    assert_eq!(three.color, QUEST);
     assert_eq!(three.flash, Some((since, MOUSEOVER_FADE)));
     let eight = o.iter().find(|o| o.model == 8).unwrap();
     assert_eq!(eight.color, red);
@@ -314,5 +302,5 @@ fn a_quest_objective_under_the_mouse_stays_yellow_and_flashes() {
         },
         under_mouse(5, red, since, MOUSEOVER_FADE),
     ]);
-    assert_eq!(pairs(&far), vec![(5, color(Kind::Quest))]);
+    assert_eq!(pairs(&far), vec![(5, QUEST)]);
 }

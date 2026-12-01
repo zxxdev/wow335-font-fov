@@ -11,7 +11,6 @@
 //!   0x02  OBJECT_FIELD_TYPE    0x08 unit, 0x10 player (a player is a unit)
 //!   0x03  OBJECT_FIELD_ENTRY   the creature's id, shared by its kind
 //!   0x18  UNIT_FIELD_HEALTH    0 once dead
-//!   0x3b  UNIT_FIELD_FLAGS     0x1000 flagged for PvP
 //!   0x9e  PLAYER_QUEST_LOG_1_1 25 slots of 5 words: id, state, counts..
 //!
 //! The quest log's state word has bit 0 set once a quest is complete. A
@@ -35,9 +34,6 @@ pub const OBJ_POSITION: u32 = 0x798;
 pub const DESC_TYPE: u32 = 0x02 * 4;
 pub const DESC_ENTRY: u32 = 0x03 * 4;
 pub const DESC_HEALTH: u32 = 0x18 * 4;
-pub const DESC_UNIT_FLAGS: u32 = 0x3b * 4;
-/// UNIT_FLAG_PVP in UNIT_FIELD_FLAGS.
-pub const UNIT_FLAG_PVP: u32 = 0x1000;
 pub const DESC_QUEST_LOG: u32 = 0x9e * 4;
 pub const QUEST_SLOTS: usize = 25;
 pub const QUEST_SLOT_WORDS: usize = 5;
@@ -176,45 +172,20 @@ pub fn open_quests(log: &[u32]) -> Vec<u32> {
         .collect()
 }
 
-/// What an outline says about its unit, as the retail client's Outline
-/// Mode (Warlords of Draenor on) has it: a quest objective glows yellow;
-/// the unit under the mouse and the target take their reaction's colour,
-/// green friendly, yellow neutral, red hostile, and blue a friendly player
-/// not flagged for PvP.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    Quest,
-    Hostile,
-    Neutral,
-    Friendly,
-    Unflagged,
-}
+/// The colours, as the retail client's Outline Mode (Warlords of Draenor
+/// on) has them: a quest objective glows yellow; the unit under the mouse
+/// and the target take the colour the client gives it in its target frame
+/// (its "selection colour": red hostile, yellow neutral, green friendly,
+/// blue a friendly player not flagged for PvP, grey tapped by another),
+/// which units.rs asks the client for. RGB from 0 to 1, and the strength
+/// once settled (alpha): see `flash`.
+pub const QUEST: [f32; 4] = [1.0, 0.82, 0.0, SETTLED];
 
-/// `reaction` is the client's (0-1 hostile, 2-3 neutral, 4 and up
-/// friendly); `unflagged_player`, a player without the PvP flag.
-pub fn reaction_kind(reaction: i32, unflagged_player: bool) -> Kind {
-    if reaction < 2 {
-        Kind::Hostile
-    } else if reaction < 4 {
-        Kind::Neutral
-    } else if unflagged_player {
-        Kind::Unflagged
-    } else {
-        Kind::Friendly
-    }
-}
-
-/// The outline's colour, RGB from 0 to 1, and its strength once settled
-/// (alpha): see `flash`.
-pub fn color(k: Kind) -> [f32; 4] {
-    let s = SETTLED;
-    match k {
-        Kind::Quest => [1.0, 0.82, 0.0, s],
-        Kind::Hostile => [1.0, 0.1, 0.05, s],
-        Kind::Neutral => [1.0, 0.9, 0.1, s],
-        Kind::Friendly => [0.2, 1.0, 0.2, s],
-        Kind::Unflagged => [0.25, 0.55, 1.0, s],
-    }
+/// A selection colour as the client gives it, 0xAARRGGBB (its Lua
+/// UnitSelectionColor reads it so), as an outline's colour.
+pub fn selection(argb: u32) -> [f32; 4] {
+    let byte = |shift: u32| ((argb >> shift) & 0xff) as f32 / 255.0;
+    [byte(16), byte(8), byte(0), SETTLED]
 }
 
 /// An outline's strength once settled. The retail glow "starts out fairly
@@ -251,7 +222,7 @@ pub fn outlined(mut found: Vec<Candidate>) -> Vec<Outline> {
         .iter_mut()
         .filter(|c| c.always && quests.contains(&c.model))
     {
-        c.color = color(Kind::Quest);
+        c.color = QUEST;
     }
     let key = |c: &Candidate| {
         (
