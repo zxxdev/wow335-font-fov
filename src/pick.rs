@@ -97,8 +97,10 @@ pub fn creatures(m: &impl Mem, objs: &[u32]) -> Vec<Creature> {
     objs.iter()
         .filter_map(|&obj| {
             let desc = m.u32(obj.wrapping_add(OBJ_DESC)).filter(|&d| d != 0)?;
-            let b = m.bytes(desc.wrapping_add(DESC_TYPE), 8)?;
-            let (ty, entry) = (word(&b, 0), word(&b, 1));
+            // The type and the entry are neighbours: one read.
+            let at = ((DESC_ENTRY - DESC_TYPE) / 4) as usize;
+            let b = m.bytes(desc.wrapping_add(DESC_TYPE), 4 * (at + 1))?;
+            let (ty, entry) = (word(&b, 0), word(&b, at));
             (ty & TYPE_UNIT != 0 && ty & TYPE_PLAYER == 0 && entry != 0).then_some(Creature {
                 obj,
                 desc,
