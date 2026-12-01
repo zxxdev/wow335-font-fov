@@ -2,9 +2,7 @@
 //! its shape is checked token by token, and the ring's depth lead is
 //! checked against a depth buffer computed the long way.
 
-use crate::ps::{
-    CUTOUT, DEPTH_COPY, END, FLAT, GLOW, RING, RING_LEAD_YARDS, VERSION, lead_factor,
-};
+use crate::ps::{CUTOUT, DEPTH_COPY, END, FLAT, GLOW, RING, RING_LEAD_YARDS, VERSION, lead_factor};
 
 #[test]
 fn the_glow_is_symmetric_and_fades_with_distance() {
