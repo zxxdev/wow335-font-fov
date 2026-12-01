@@ -36,6 +36,7 @@ mod mpq;
 mod payload;
 mod phi;
 mod pick;
+mod ps;
 mod record;
 mod ring;
 mod settings;

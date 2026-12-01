@@ -1,7 +1,8 @@
 //! The units' outline, `unit_outline` in the ini:
 //!
 //!   0  off (the default)
-//!   1  the creatures a quest in your log still wants
+//!   1  the living creatures a quest in your log still wants, the nearest
+//!      16 within 80 yards (pick.rs)
 //!   2  those, and your target and the unit under the mouse
 //!
 //! Four times a second (from Present) it looks for what to outline. With
@@ -15,8 +16,10 @@
 //! Nothing of the client's code is patched: DrawIndexedPrimitive and
 //! EndScene are entries in the device's copied vtable (lib.rs), and the
 //! interface's first vertex shader is seen from the hook phi.rs already
-//! has. The stack is this thread's own and is read directly; the client's
-//! heap only through ReadProcessMemory (mem.rs). The client's own functions
+//! has. Nothing of the client's memory is written. The stack is this
+//! thread's own and is read directly; so are the batch contexts, once the
+//! system has said their memory is readable (`context_fields`); the rest
+//! of the client's heap through ReadProcessMemory (mem.rs). The client's own functions
 //! are called, from its own thread, for what it alone knows: the player's
 //! GUID (0x4d3790), an object from a GUID (0x4d4db0), how one unit reacts
 //! to another (0x7251c0), and whether a quest wants a creature (0x5e2370,
@@ -139,6 +142,9 @@ struct Pick {
     wanted: HashMap<u32, bool>,
     log_signature: u64,
     last_scan: Option<Instant>,
+    /// Memory found committed and readable, as [start, end): where the
+    /// batch contexts are read directly (see `context_fields`).
+    readable: Vec<(u32, u32)>,
     stats: Stats,
 }
 
@@ -148,7 +154,11 @@ struct Stats {
     frames: u32,
     probed: u64,
     stamped: u64,
-    busy: Duration,
+    /// Time in the draws (finding the model, stamping), in composing, and
+    /// in looking for what to outline.
+    draws: Duration,
+    compose: Duration,
+    scan: Duration,
 }
 
 fn pick() -> MutexGuard<'static, Pick> {
@@ -160,6 +170,7 @@ fn pick() -> MutexGuard<'static, Pick> {
             wanted: HashMap::new(),
             log_signature: 0,
             last_scan: None,
+            readable: Vec::new(),
             stats: Stats::default(),
         })
     })
@@ -251,17 +262,53 @@ fn model_of(obj: u32) -> Option<u32> {
     mem::u32_at(obj.wrapping_add(pick::OBJ_MODEL)).filter(|&m| m != 0)
 }
 
+fn position(obj: u32) -> Option<[f32; 3]> {
+    let b = mem::read(obj.wrapping_add(pick::OBJ_POSITION), 12)?;
+    let f = |i: usize| f32::from_le_bytes(b[4 * i..4 * i + 4].try_into().unwrap());
+    Some([f(0), f(1), f(2)])
+}
+
+/// A line in the log the first time only.
+fn once(said: &AtomicBool, msg: impl FnOnce() -> String) {
+    if !said.swap(true, Relaxed) {
+        log(&msg());
+    }
+}
+
 // ---- what to outline ----------------------------------------------------
 
 /// The models to outline now, and their colours.
 fn scan(mode: u32, p: &mut Pick) -> Vec<(u32, [f32; 4])> {
+    static SAID_POSITION: AtomicBool = AtomicBool::new(false);
+    static SAID_NEAR: AtomicBool = AtomicBool::new(false);
     let mut found = Vec::new();
     let guid = active_player();
     let Some(me) = object(guid, pick::TYPE_PLAYER) else {
-        return found;
+        return pick::outlined(found);
+    };
+    // The camera's near plane, for the ring's depth (ring.rs).
+    let near = crate::camera::near_plane();
+    ring::set_near(near.unwrap_or(0.0));
+    once(&SAID_NEAR, || match near {
+        Some(n) => format!("unit_outline: the camera's near plane is {n} yards"),
+        None => "unit_outline: the camera's near plane does not read; taking 0.2".into(),
+    });
+    // Distances only where the player's own position reads as one.
+    let here = position(me).filter(|&h| pick::plausible(h));
+    once(&SAID_POSITION, || match here {
+        Some(h) => format!(
+            "unit_outline: the player is at {:.1} {:.1} {:.1}; the nearest are outlined",
+            h[0], h[1], h[2]
+        ),
+        None => "unit_outline: the player's position does not read; not sorted by distance"
+            .into(),
+    });
+    let distance = |obj: u32| {
+        let there = position(obj).filter(|&t| pick::plausible(t))?;
+        Some(pick::distance(here?, there))
     };
     let Some(my_desc) = mem::u32_at(me.wrapping_add(pick::OBJ_DESC)) else {
-        return found;
+        return pick::outlined(found);
     };
     let words = pick::QUEST_SLOTS * pick::QUEST_SLOT_WORDS;
     let log: Vec<u32> = mem::read(my_desc.wrapping_add(pick::DESC_QUEST_LOG), 4 * words)
@@ -286,14 +333,21 @@ fn scan(mode: u32, p: &mut Pick) -> Vec<(u32, [f32; 4])> {
     };
     if let Some(mgr) = mgr {
         let objs = pick::objects(&Rpm, mgr);
-        for c in pick::creatures(&Rpm, &objs) {
+        // The dead are no longer wanted, whatever the quest says of their
+        // kind: their corpses would be outlined until they despawn.
+        for c in pick::creatures(&Rpm, &objs).into_iter().filter(|c| c.alive) {
             let wanted = *p
                 .wanted
                 .entry(c.entry)
                 .or_insert_with(|| quests.iter().any(|&q| quest_wants(q, c.entry)));
             if let (true, Some(model)) = (wanted, model_of(c.obj)) {
                 let k = pick::kind(false, reaction(me, c.obj), targets_me(c.desc), true);
-                found.push((model, pick::color(k)));
+                found.push(pick::Candidate {
+                    model,
+                    color: pick::color(k),
+                    distance: distance(c.obj),
+                    always: false,
+                });
             }
         }
     }
@@ -311,7 +365,12 @@ fn scan(mode: u32, p: &mut Pick) -> Vec<(u32, [f32; 4])> {
                 .first()
                 .is_some_and(|c| p.wanted.get(&c.entry) == Some(&true));
             let k = pick::kind(obj == me, reaction(me, obj), targets_me(desc), quest);
-            found.push((model, pick::color(k)));
+            found.push(pick::Candidate {
+                model,
+                color: pick::color(k),
+                distance: None,
+                always: true,
+            });
         }
     }
     pick::outlined(found)
@@ -341,9 +400,11 @@ pub fn tick() {
         return;
     }
     p.last_scan = Some(Instant::now());
+    // Asked again from time to time: memory can be given back.
+    p.readable.clear();
     let t = Instant::now();
     let targets = scan(mode, &mut p);
-    p.stats.busy += t.elapsed();
+    p.stats.scan += t.elapsed();
     let was = p.targets.len();
     if targets != p.targets {
         p.targets = targets;
@@ -366,12 +427,16 @@ pub fn tick() {
         let since = *s.since.get_or_insert_with(Instant::now);
         if since.elapsed() >= LOG_EVERY {
             let frames = s.frames.max(1) as f64;
+            let us = |d: Duration| d.as_secs_f64() * 1e6 / frames;
             log(&format!(
-                "unit_outline: {now} outlined; a frame: {:.0} draws asked, {:.1} stamped, \
-                 {:.0} us in all; stack searched to {} words",
+                "unit_outline: {now} outlined; a frame: {:.0} draws asked, {:.1} stamped; \
+                 us a frame: {:.0} in the draws, {:.0} composing, {:.0} looking; \
+                 stack searched to {} words",
                 s.probed as f64 / frames,
                 s.stamped as f64 / frames,
-                s.busy.as_secs_f64() * 1e6 / frames,
+                us(s.draws),
+                us(s.compose),
+                us(s.scan),
                 finder().limit(),
             ));
             *s = Stats::default();
@@ -383,13 +448,21 @@ pub fn tick() {
 
 // ---- the draws ----------------------------------------------------------
 
+thread_local! {
+    /// This thread's stack, as [low, high): it does not move.
+    static STACK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
 /// This thread's stack from here up to its base, at most STACK_WORDS.
 #[inline(never)]
 fn stack_above() -> Option<(&'static [u32], u32)> {
     let here = 0u32;
     let sp = std::hint::black_box(&here as *const u32) as usize;
-    let (mut low, mut high) = (0usize, 0usize);
-    unsafe { GetCurrentThreadStackLimits(&mut low, &mut high) };
+    let (mut low, mut high) = STACK.with(|s| s.get());
+    if high == 0 {
+        unsafe { GetCurrentThreadStackLimits(&mut low, &mut high) };
+        STACK.with(|s| s.set((low, high)));
+    }
     if sp < low || sp >= high {
         return None;
     }
@@ -399,18 +472,82 @@ fn stack_above() -> Option<(&'static [u32], u32)> {
     Some((words, sp as u32))
 }
 
+/// MEMORY_BASIC_INFORMATION, 32-bit.
+#[repr(C)]
+#[derive(Default)]
+struct RegionInfo {
+    base: usize,
+    allocation_base: usize,
+    allocation_protect: u32,
+    size: usize,
+    state: u32,
+    protect: u32,
+    kind: u32,
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn VirtualQuery(addr: *const c_void, info: *mut RegionInfo, len: usize) -> usize;
+}
+
+/// The committed, readable region `addr` lies in, as [start, end).
+fn readable_region(addr: u32) -> Option<(u32, u32)> {
+    const MEM_COMMIT: u32 = 0x1000;
+    const READABLE: u32 = 0x02 | 0x04 | 0x08 | 0x20 | 0x40 | 0x80;
+    const GUARD_OR_NONE: u32 = 0x100 | 0x01;
+    let mut info = RegionInfo::default();
+    let got = unsafe {
+        VirtualQuery(
+            addr as usize as *const c_void,
+            &mut info,
+            std::mem::size_of::<RegionInfo>(),
+        )
+    };
+    let ok = got != 0
+        && info.state == MEM_COMMIT
+        && info.protect & READABLE != 0
+        && info.protect & GUARD_OR_NONE == 0;
+    ok.then(|| {
+        let start = info.base as u32;
+        (start, start.saturating_add(info.size as u32))
+    })
+}
+
+/// A batch context's draw-list entry and model, [ctx+0x50] and [ctx+0x60].
+///
+/// These are read at every draw inside a model's batch, a few hundred
+/// times a frame, so not through ReadProcessMemory (a trip into the kernel
+/// each): directly, once the region they lie in has been asked of the
+/// system (VirtualQuery) and found committed and readable. The answer is
+/// kept until the next look for what to outline (a quarter of a second),
+/// and the contexts are the client's long-lived scenes.
+fn context_fields(p: &mut Pick, ctx: u32) -> Option<(u32, u32)> {
+    let start = ctx.checked_add(batch::CONTEXT_ENTRY)?;
+    let end = ctx.checked_add(batch::CONTEXT_MODEL + 4)?;
+    let inside = |&(a, b): &(u32, u32)| start >= a && end <= b;
+    if !p.readable.iter().any(inside) {
+        let r = readable_region(start).filter(inside)?;
+        if p.readable.len() >= 8 {
+            p.readable.remove(0);
+        }
+        p.readable.push(r);
+    }
+    let read = |a: u32| unsafe { std::ptr::read_volatile(a as usize as *const u32) };
+    Some((
+        read(ctx + batch::CONTEXT_ENTRY),
+        read(ctx + batch::CONTEXT_MODEL),
+    ))
+}
+
 /// The colour to stamp this draw in, if it is an outlined model's.
 fn draw_color() -> Option<[f32; 4]> {
     let (words, sp) = stack_above()?;
     let ctx = finder().find(words, sp)?;
-    let span = (batch::CONTEXT_MODEL - batch::CONTEXT_ENTRY) as usize;
-    let fields = mem::read(ctx.wrapping_add(batch::CONTEXT_ENTRY), span + 4)?;
-    let word = |i: usize| u32::from_le_bytes(fields[4 * i..4 * i + 4].try_into().unwrap());
-    let (entry, model) = (word(0), word(span / 4));
+    let mut p = pick();
+    let (entry, model) = context_fields(&mut p, ctx)?;
     if model == 0 {
         return None;
     }
-    let mut p = pick();
     let owner = match p.owners.get(&model) {
         Some(&o) => o,
         None => {
@@ -459,7 +596,7 @@ unsafe extern "system" fn draw_indexed_primitive(
         let mut p = pick();
         p.stats.probed += 1;
         p.stats.stamped += stamped as u64;
-        p.stats.busy += t.elapsed();
+        p.stats.draws += t.elapsed();
     }
     unsafe {
         f(
@@ -495,7 +632,10 @@ unsafe extern "system" fn end_scene(dev: Ptr) -> HRESULT {
             unsafe { release(vs) };
         }
         unsafe { ring::end_frame(dev) };
-        pick().stats.busy += t.elapsed();
+        pick().stats.compose += t.elapsed();
+    } else {
+        // Turned off with something stamped: the next frame starts clean.
+        unsafe { ring::end_frame(dev) };
     }
     unsafe { f(dev) }
 }
@@ -506,7 +646,7 @@ pub fn before_vertex_shader(dev: Ptr, vs: Ptr) {
     if ON.load(Relaxed) && !vs.is_null() && vs as usize == UI_VS.load(Relaxed) {
         let t = Instant::now();
         unsafe { ring::compose(dev) };
-        pick().stats.busy += t.elapsed();
+        pick().stats.compose += t.elapsed();
     }
 }
 

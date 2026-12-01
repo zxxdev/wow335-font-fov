@@ -3,17 +3,34 @@
 //!
 //! 1. Stamp. A draw of an outlined model is drawn twice: once more, before
 //!    the client's own, into a mask of our own at twice the screen's size,
-//!    in the outline's colour, with no depth (so the whole silhouette,
-//!    walls or not; see the README). Alpha-blended draws are left out (they
-//!    are particles and glows, which stamp as boxes). Alpha-tested ones
-//!    (hair, manes, feathers) keep their cut-out: a pixel shader drops
-//!    what the client's alpha test would, at the client's own reference.
+//!    in the outline's colour. Alpha-blended draws are left out (particles
+//!    and glows, which stamp as boxes). Alpha-tested ones (hair, manes,
+//!    feathers) keep their cut-out: a pixel shader drops what the client's
+//!    alpha test would, at the client's own reference. Its depth goes into
+//!    a depth texture of our own (INTZ, which can be read back), not tested
+//!    against the scene: the whole silhouette is kept, walls or not.
 //! 2. Compose, once a frame, when the world is drawn and before the
 //!    interface: the mask is brought down to the screen's size with a
 //!    linear filter (an edge finer than a pixel no longer flickers), spread
-//!    by drawing it shifted over a disc of offsets with a MAX blend, the
-//!    original taken off again with a reverse subtraction, and what is left,
-//!    a ring, blended over the scene.
+//!    by drawing it shifted over a disc of offsets with a MAX blend, and the
+//!    original taken off again with a reverse subtraction: a ring. Its
+//!    depth is spread the same way, the nearest kept by a depth test. The
+//!    ring is then drawn over the scene with the client's own depth buffer
+//!    on and that depth as each pixel's: where a tree or a wall is nearer
+//!    than the unit, the depth test drops the ring.
+//!
+//! Why then and not at the stamp: a model is stamped as the client draws
+//! it, and the client draws trees and walls after units as often as before,
+//! so at that moment what will stand in front is not yet in the depth
+//! buffer (measured in the game: the same pixels pass with the depth test
+//! and without). By the time the interface starts, everything is. The
+//! client's depth buffer is multisampled, which Direct3D 9 cannot read as a
+//! texture; the ring's depth can be written, though (oDepth), and the
+//! hardware compares the two.
+//!
+//! Without INTZ (it is a vendor format, though every current driver and
+//! DXVK have it) the ring is drawn without depth, through walls, and the
+//! log says so once.
 //!
 //! Every call goes to the device's own methods (not through our hooks),
 //! and the client's state is put back as it was: render states one by one
@@ -21,8 +38,9 @@
 
 use std::ffi::c_void;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-use crate::{HRESULT, Ptr, dev_orig, log};
+use crate::{HRESULT, Ptr, dev_orig, log, ps};
 
 // IDirect3DDevice9 methods.
 const GET_BACK_BUFFER: usize = 18;
@@ -62,6 +80,7 @@ const RS_ALPHATESTENABLE: u32 = 15;
 const RS_SRCBLEND: u32 = 19;
 const RS_DESTBLEND: u32 = 20;
 const RS_CULLMODE: u32 = 22;
+const RS_ZFUNC: u32 = 23;
 const RS_ALPHAREF: u32 = 24;
 const RS_ALPHABLENDENABLE: u32 = 27;
 const RS_FOGENABLE: u32 = 28;
@@ -79,19 +98,25 @@ const BLEND_INVSRCALPHA: u32 = 6;
 const BLENDOP_ADD: u32 = 1;
 const BLENDOP_REVSUBTRACT: u32 = 3;
 const BLENDOP_MAX: u32 = 5;
+const CMP_LESSEQUAL: u32 = 4;
 const CULL_NONE: u32 = 1;
 const CLEAR_TARGET: u32 = 1;
+const CLEAR_ZBUFFER: u32 = 2;
 const FORMAT_A8R8G8B8: u32 = 21;
+/// A depth-stencil format whose texture can be sampled for its depth.
+const FORMAT_INTZ: u32 = u32::from_le_bytes(*b"INTZ");
 const USAGE_RENDERTARGET: u32 = 1;
+const USAGE_DEPTHSTENCIL: u32 = 2;
 const POOL_DEFAULT: u32 = 0;
 const SBT_ALL: u32 = 1;
 const FVF_XYZRHW_TEX1: u32 = 0x104;
 const PT_TRIANGLESTRIP: u32 = 5;
 
 /// The render states a stamp changes, put back after it.
-const STAMP_STATES: [u32; 9] = [
+const STAMP_STATES: [u32; 10] = [
     RS_ZENABLE,
     RS_ZWRITEENABLE,
+    RS_ZFUNC,
     RS_ALPHATESTENABLE,
     RS_ALPHABLENDENABLE,
     RS_FOGENABLE,
@@ -99,17 +124,6 @@ const STAMP_STATES: [u32; 9] = [
     RS_COLORWRITEENABLE,
     RS_SCISSORTESTENABLE,
     RS_SRGBWRITEENABLE,
-];
-
-/// ps_2_0: mov oC0, c0 (the outline's colour).
-const PS_FLAT: [u32; 5] = [0xffff0200, 0x02000001, 0x800f0800, 0xa0e40000, 0x0000ffff];
-/// ps_2_0: dcl_2d s0; texld r0, t0, s0; sub r1, r0.a, c1.x; texkill r1;
-/// mov oC0, c0. The pixel is dropped inside the shader, so what is kept is
-/// solid: a mask with soft alpha would ring every gradient of a texture.
-const PS_CUTOUT: [u32; 18] = [
-    0xffff0200, 0x0200001f, 0x90000000, 0xa00f0800, 0x03000042, 0x800f0000, 0xb0e40000, 0xa0e40800,
-    0x03000003, 0x800f0001, 0x80ff0000, 0xa0000001, 0x01000041, 0x800f0001, 0x02000001, 0x800f0800,
-    0xa0e40000, 0x0000ffff,
 ];
 
 /// A filled disc of offsets, by distance: the first 4 are a radius of 1
@@ -149,8 +163,14 @@ const DISC_BY_RADIUS: [usize; 4] = [0, 4, 12, 28];
 /// The outline's width in pixels, 1 to 3.
 const RADIUS: usize = 3;
 
-/// D3DVIEWPORT9, only ever handed back to the device.
-#[allow(dead_code)]
+/// The camera's near plane, from the client (units.rs); 0 if unknown.
+static NEAR: AtomicU32 = AtomicU32::new(0);
+
+pub fn set_near(near: f32) {
+    NEAR.store(near.to_bits(), Relaxed);
+}
+
+/// D3DVIEWPORT9.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Viewport {
@@ -168,6 +188,8 @@ struct Target {
     surf: usize,
 }
 
+const NONE: Target = Target { tex: 0, surf: 0 };
+
 struct Res {
     w: u32,
     h: u32,
@@ -179,6 +201,18 @@ struct Res {
     mask: Target,
     ring: Target,
     block: usize,
+    /// The stamps' depth, at twice the size, and spread at the screen's;
+    /// none without INTZ.
+    big_depth: Target,
+    depth: Target,
+    depth_copy: usize,
+    ring_ps: usize,
+}
+
+impl Res {
+    fn occludes(&self) -> bool {
+        self.big_depth.surf != 0 && self.depth.surf != 0 && self.depth_copy != 0 && self.ring_ps != 0
+    }
 }
 
 enum Made {
@@ -192,12 +226,22 @@ struct Frame {
     made: Made,
     stamped: bool,
     composed: bool,
+    /// The world's viewport, as the first stamp of the frame found it.
+    world: Viewport,
 }
 
 static FRAME: Mutex<Frame> = Mutex::new(Frame {
     made: Made::None,
     stamped: false,
     composed: false,
+    world: Viewport {
+        x: 0,
+        y: 0,
+        w: 0,
+        h: 0,
+        min_z: 0.0,
+        max_z: 1.0,
+    },
 });
 
 fn frame() -> std::sync::MutexGuard<'static, Frame> {
@@ -271,13 +315,14 @@ unsafe fn set_viewport(dev: Ptr, v: &Viewport) {
     unsafe { dev!(SET_VIEWPORT, fn(*const Viewport) -> HRESULT)(dev, v) };
 }
 
-unsafe fn clear(dev: Ptr) {
+/// Clear what is bound: the colour to 0, the depth to the farthest.
+unsafe fn clear(dev: Ptr, flags: u32) {
     unsafe {
         dev!(CLEAR, fn(u32, *const c_void, u32, u32, f32, u32) -> HRESULT)(
             dev,
             0,
             std::ptr::null(),
-            CLEAR_TARGET,
+            flags,
             0,
             1.0,
             0,
@@ -285,7 +330,7 @@ unsafe fn clear(dev: Ptr) {
     };
 }
 
-unsafe fn render_target(dev: Ptr, w: u32, h: u32) -> Option<Target> {
+unsafe fn texture(dev: Ptr, w: u32, h: u32, usage: u32, format: u32) -> Option<Target> {
     let mut tex = 0usize;
     let r = unsafe {
         dev!(
@@ -296,15 +341,17 @@ unsafe fn render_target(dev: Ptr, w: u32, h: u32) -> Option<Target> {
             w,
             h,
             1,
-            USAGE_RENDERTARGET,
-            FORMAT_A8R8G8B8,
+            usage,
+            format,
             POOL_DEFAULT,
             &mut tex,
             std::ptr::null_mut(),
         )
     };
     if r < 0 || tex == 0 {
-        log(&format!("unit_outline: texture {w}x{h} -> {r:#x}"));
+        log(&format!(
+            "unit_outline: texture {w}x{h}, format {format:#x} -> {r:#x}"
+        ));
         return None;
     }
     let mut surf = 0usize;
@@ -350,45 +397,72 @@ unsafe fn screen(dev: Ptr) -> Option<(u32, u32)> {
 
 unsafe fn make(dev: Ptr) -> Option<Res> {
     let (w, h) = unsafe { screen(dev) }?;
-    let flat = unsafe { pixel_shader(dev, &PS_FLAT) };
-    let cutout = unsafe { pixel_shader(dev, &PS_CUTOUT) };
-    let big = unsafe { render_target(dev, 2 * w, 2 * h) };
-    let mask = unsafe { render_target(dev, w, h) };
-    let ring = unsafe { render_target(dev, w, h) };
+    let rt = |w, h| unsafe { texture(dev, w, h, USAGE_RENDERTARGET, FORMAT_A8R8G8B8) };
+    let depth = |w, h| unsafe { texture(dev, w, h, USAGE_DEPTHSTENCIL, FORMAT_INTZ) };
     let mut block = 0usize;
     unsafe { dev!(CREATE_STATE_BLOCK, fn(u32, *mut usize) -> HRESULT)(dev, SBT_ALL, &mut block) };
-    let res = Res {
+    let mut res = Res {
         w,
         h,
-        flat,
-        cutout,
-        big: big.unwrap_or(Target { tex: 0, surf: 0 }),
-        mask: mask.unwrap_or(Target { tex: 0, surf: 0 }),
-        ring: ring.unwrap_or(Target { tex: 0, surf: 0 }),
+        flat: unsafe { pixel_shader(dev, &ps::FLAT) },
+        cutout: unsafe { pixel_shader(dev, &ps::CUTOUT) },
+        big: rt(2 * w, 2 * h).unwrap_or(NONE),
+        mask: rt(w, h).unwrap_or(NONE),
+        ring: rt(w, h).unwrap_or(NONE),
         block,
+        big_depth: depth(2 * w, 2 * h).unwrap_or(NONE),
+        depth: depth(w, h).unwrap_or(NONE),
+        depth_copy: unsafe { pixel_shader(dev, &ps::DEPTH_COPY) },
+        ring_ps: unsafe { pixel_shader(dev, &ps::RING) },
     };
-    let complete =
-        flat != 0 && cutout != 0 && big.is_some() && mask.is_some() && ring.is_some() && block != 0;
+    let complete = res.flat != 0
+        && res.cutout != 0
+        && res.big.surf != 0
+        && res.mask.surf != 0
+        && res.ring.surf != 0
+        && res.block != 0;
     if !complete {
         unsafe { free(&res) };
         return None;
     }
+    if !res.occludes() {
+        // Half of it is no use: let it go, and draw through walls.
+        for t in [res.big_depth, res.depth] {
+            unsafe {
+                release(t.surf);
+                release(t.tex);
+            }
+        }
+        unsafe {
+            release(res.depth_copy);
+            release(res.ring_ps);
+        }
+        res.big_depth = NONE;
+        res.depth = NONE;
+        res.depth_copy = 0;
+        res.ring_ps = 0;
+    }
     log(&format!(
-        "unit_outline: ready at {w}x{h}, stamping at {}x{}",
+        "unit_outline: ready at {w}x{h}, stamping at {}x{}; {}",
         2 * w,
-        2 * h
+        2 * h,
+        if res.occludes() {
+            "walls and trees hide it"
+        } else {
+            "no INTZ depth here, so it shows through walls"
+        }
     ));
     Some(res)
 }
 
 unsafe fn free(r: &Res) {
-    for t in [r.big, r.mask, r.ring] {
+    for t in [r.big, r.mask, r.ring, r.big_depth, r.depth] {
         unsafe {
             release(t.surf);
             release(t.tex);
         }
     }
-    for o in [r.flat, r.cutout, r.block] {
+    for o in [r.flat, r.cutout, r.block, r.depth_copy, r.ring_ps] {
         unsafe { release(o) };
     }
 }
@@ -433,33 +507,50 @@ pub unsafe fn stamp(
             }
         };
     }
+    let first = !f.stamped;
+    let vp = unsafe { get_viewport(dev) };
+    if first {
+        f.world = vp;
+    }
     let Made::Ready(r) = &f.made else {
         return false;
     };
+    let occludes = r.occludes();
     let cut = unsafe { get_rs(dev, RS_ALPHATESTENABLE) } != 0;
     let alpha_ref = unsafe { get_rs(dev, RS_ALPHAREF) };
     let saved: Vec<u32> = STAMP_STATES
         .iter()
         .map(|&s| unsafe { get_rs(dev, s) })
         .collect();
-    let vp = unsafe { get_viewport(dev) };
     let rt = unsafe { get_rt(dev) };
     let ds = unsafe { get_ds(dev) };
     let mut ps = 0usize;
     unsafe { dev!(GET_PIXEL_SHADER, fn(*mut usize) -> HRESULT)(dev, &mut ps) };
 
-    // The viewport becomes the whole mask with it: the model lands scaled
-    // to twice the size.
+    // The world's viewport at twice the size, with its own depth range: the
+    // depth we keep is then the depth the client's buffer holds there.
+    let big_vp = Viewport {
+        x: 2 * vp.x,
+        y: 2 * vp.y,
+        w: 2 * vp.w,
+        h: 2 * vp.h,
+        min_z: vp.min_z,
+        max_z: vp.max_z,
+    };
     unsafe {
         set_rt(dev, r.big.surf);
-        set_ds(dev, 0);
-    }
-    if !f.stamped {
-        unsafe { clear(dev) };
-    }
-    unsafe {
-        set_rs(dev, RS_ZENABLE, 0);
-        set_rs(dev, RS_ZWRITEENABLE, 0);
+        set_ds(dev, r.big_depth.surf);
+        set_viewport(dev, &big_vp);
+        if first {
+            clear(
+                dev,
+                CLEAR_TARGET | if occludes { CLEAR_ZBUFFER } else { 0 },
+            );
+        }
+        // Against the other stamps only: the nearest unit's colour wins.
+        set_rs(dev, RS_ZENABLE, occludes as u32);
+        set_rs(dev, RS_ZWRITEENABLE, occludes as u32);
+        set_rs(dev, RS_ZFUNC, CMP_LESSEQUAL);
         set_rs(dev, RS_ALPHATESTENABLE, 0);
         set_rs(dev, RS_ALPHABLENDENABLE, 0);
         // Fog is applied after a ps_2_0 shader: it would tint the mask.
@@ -529,6 +620,20 @@ unsafe fn draw_quad(dev: Ptr, v: &[f32; 24]) {
     };
 }
 
+unsafe fn sampler(dev: Ptr, stage: u32, tex: usize, linear: bool) {
+    unsafe {
+        dev!(SET_TEXTURE, fn(u32, usize) -> HRESULT)(dev, stage, tex);
+        let samp = dev!(SET_SAMPLER_STATE, fn(u32, u32, u32) -> HRESULT);
+        // ADDRESSU, ADDRESSV = BORDER of 0; MAG, MIN filter; no mips.
+        samp(dev, stage, 1, 4);
+        samp(dev, stage, 2, 4);
+        samp(dev, stage, 4, 0);
+        samp(dev, stage, 5, if linear { 2 } else { 1 });
+        samp(dev, stage, 6, if linear { 2 } else { 1 });
+        samp(dev, stage, 7, 0);
+    }
+}
+
 /// State shared by the full-screen passes: no shaders, `tex` straight
 /// through stage 0, nothing else on.
 unsafe fn full_screen(dev: Ptr, tex: usize, linear: bool) {
@@ -536,11 +641,11 @@ unsafe fn full_screen(dev: Ptr, tex: usize, linear: bool) {
         dev!(SET_VERTEX_SHADER, fn(usize) -> HRESULT)(dev, 0);
         dev!(SET_PIXEL_SHADER, fn(usize) -> HRESULT)(dev, 0);
         dev!(SET_FVF, fn(u32) -> HRESULT)(dev, FVF_XYZRHW_TEX1);
-        dev!(SET_TEXTURE, fn(u32, usize) -> HRESULT)(dev, 0, tex);
         for (s, v) in [
             (RS_ZENABLE, 0),
             (RS_ZWRITEENABLE, 0),
             (RS_ALPHATESTENABLE, 0),
+            (RS_ALPHABLENDENABLE, 0),
             (RS_CULLMODE, CULL_NONE),
             (RS_FOGENABLE, 0),
             (RS_STENCILENABLE, 0),
@@ -559,14 +664,7 @@ unsafe fn full_screen(dev: Ptr, tex: usize, linear: bool) {
         tss(dev, 0, 4, 2);
         tss(dev, 0, 5, 2);
         tss(dev, 1, 1, 1);
-        let samp = dev!(SET_SAMPLER_STATE, fn(u32, u32, u32) -> HRESULT);
-        // ADDRESSU, ADDRESSV = BORDER of 0; MAG, MIN filter; no mips.
-        samp(dev, 0, 1, 4);
-        samp(dev, 0, 2, 4);
-        samp(dev, 0, 4, 0);
-        samp(dev, 0, 5, if linear { 2 } else { 1 });
-        samp(dev, 0, 6, if linear { 2 } else { 1 });
-        samp(dev, 0, 7, 0);
+        sampler(dev, 0, tex, linear);
     }
 }
 
@@ -578,10 +676,12 @@ pub unsafe fn compose(dev: Ptr) {
         return;
     }
     f.composed = true;
+    let world = f.world;
     let Made::Ready(r) = &f.made else {
         return;
     };
     let (w, h) = (r.w, r.h);
+    let occludes = r.occludes();
     unsafe {
         let capture: unsafe extern "system" fn(usize) -> HRESULT =
             std::mem::transmute(method(r.block, STATE_BLOCK_CAPTURE));
@@ -596,12 +696,31 @@ pub unsafe fn compose(dev: Ptr) {
         set_rt(dev, r.mask.surf);
         set_ds(dev, 0);
         full_screen(dev, r.big.tex, true);
-        set_rs(dev, RS_ALPHABLENDENABLE, 0);
         draw_quad(dev, &quad(w, h, 0, 0));
+
+        if occludes {
+            // The stamps' depth spread over the same disc as the colour,
+            // the nearest kept: each quad's depth is the texture's (the
+            // shader writes it), and the depth test keeps the least. The
+            // colour is left alone.
+            set_ds(dev, r.depth.surf);
+            clear(dev, CLEAR_ZBUFFER);
+            full_screen(dev, r.big_depth.tex, false);
+            dev!(SET_PIXEL_SHADER, fn(usize) -> HRESULT)(dev, r.depth_copy);
+            set_rs(dev, RS_ZENABLE, 1);
+            set_rs(dev, RS_ZWRITEENABLE, 1);
+            set_rs(dev, RS_ZFUNC, CMP_LESSEQUAL);
+            set_rs(dev, RS_COLORWRITEENABLE, 0);
+            draw_quad(dev, &quad(w, h, 0, 0));
+            for &(dx, dy) in &DISC[..DISC_BY_RADIUS[RADIUS]] {
+                draw_quad(dev, &quad(w, h, dx, dy));
+            }
+            set_ds(dev, 0);
+        }
 
         // Spread: the mask shifted over the disc, the brightest kept.
         set_rt(dev, r.ring.surf);
-        clear(dev);
+        clear(dev, CLEAR_TARGET);
         full_screen(dev, r.mask.tex, false);
         set_rs(dev, RS_ALPHABLENDENABLE, 1);
         set_rs(dev, RS_SRCBLEND, BLEND_ONE);
@@ -614,11 +733,21 @@ pub unsafe fn compose(dev: Ptr) {
         set_rs(dev, RS_BLENDOP, BLENDOP_REVSUBTRACT);
         draw_quad(dev, &quad(w, h, 0, 0));
 
-        // Over the scene.
+        // Over the scene, with the client's depth buffer where it can hide it.
         set_rt(dev, rt);
         set_ds(dev, ds);
         set_viewport(dev, &vp);
         full_screen(dev, r.ring.tex, false);
+        if occludes && ds != 0 {
+            sampler(dev, 1, r.depth.tex, false);
+            let near = f32::from_bits(NEAR.load(Relaxed));
+            let c0 = [world.max_z, ps::lead_factor(world.max_z, near), 0.0, 0.0];
+            dev!(SET_PS_CONSTANT_F, fn(u32, *const f32, u32) -> HRESULT)(dev, 0, c0.as_ptr(), 1);
+            dev!(SET_PIXEL_SHADER, fn(usize) -> HRESULT)(dev, r.ring_ps);
+            set_rs(dev, RS_ZENABLE, 1);
+            set_rs(dev, RS_ZWRITEENABLE, 0);
+            set_rs(dev, RS_ZFUNC, CMP_LESSEQUAL);
+        }
         set_rs(dev, RS_ALPHABLENDENABLE, 1);
         set_rs(dev, RS_BLENDOP, BLENDOP_ADD);
         set_rs(dev, RS_SRCBLEND, BLEND_SRCALPHA);

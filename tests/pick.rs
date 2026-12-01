@@ -4,9 +4,10 @@
 use std::collections::HashMap;
 
 use crate::pick::{
-    BUCKET_SIZE, DESC_ENTRY, DESC_TYPE, Kind, MAX_OUTLINED, MGR_BUCKETS, MGR_MASK, Mem, OBJ_DESC,
-    QUEST_COMPLETE, QUEST_SLOT_WORDS, QUEST_SLOTS, TYPE_PLAYER, TYPE_UNIT, color, creatures, kind,
-    log_signature, objects, open_quests, outlined,
+    BUCKET_SIZE, Candidate, DESC_ENTRY, DESC_HEALTH, DESC_TYPE, Kind, MAX_DISTANCE, MAX_OUTLINED,
+    MGR_BUCKETS, MGR_MASK, Mem, OBJ_DESC, QUEST_COMPLETE, QUEST_SLOT_WORDS, QUEST_SLOTS,
+    TYPE_PLAYER, TYPE_UNIT, color, creatures, distance, kind, log_signature, objects, open_quests,
+    outlined, plausible,
 };
 
 /// Memory as a map of words; whatever is not in it cannot be read.
@@ -103,6 +104,30 @@ fn creatures_are_units_that_are_not_players() {
     assert_eq!((c[0].obj, c[0].desc, c[0].entry), (0x10000, 0x11000, 6));
 }
 
+#[test]
+fn a_creature_with_no_health_is_dead_and_an_unread_one_alive() {
+    let mut m = Fake::default();
+    object(&mut m, 0x10000, TYPE_UNIT | 1, 6);
+    m.set(0x11000 + DESC_HEALTH, 0);
+    object(&mut m, 0x20000, TYPE_UNIT | 1, 6);
+    m.set(0x21000 + DESC_HEALTH, 55);
+    object(&mut m, 0x30000, TYPE_UNIT | 1, 6);
+    let alive: Vec<bool> = creatures(&m, &[0x10000, 0x20000, 0x30000])
+        .iter()
+        .map(|c| c.alive)
+        .collect();
+    assert_eq!(alive, vec![false, true, true]);
+}
+
+#[test]
+fn a_position_must_look_like_one() {
+    assert!(plausible([-8913.2, -136.5, 82.1]));
+    assert!(!plausible([0.0, 0.0, 0.0]));
+    assert!(!plausible([f32::NAN, 1.0, 1.0]));
+    assert!(!plausible([1.0e9, 1.0, 1.0]));
+    assert_eq!(distance([0.0, 0.0, 0.0], [3.0, 4.0, 12.0]), 13.0);
+}
+
 fn log(slots: &[(u32, u32)]) -> Vec<u32> {
     let mut l = vec![0u32; QUEST_SLOTS * QUEST_SLOT_WORDS];
     for (i, &(id, state)) in slots.iter().enumerate() {
@@ -156,12 +181,60 @@ fn attacking_is_red_and_a_quest_yellow() {
     }
 }
 
+const A: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+const B: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
+
+fn at(model: u32, color: [f32; 4], distance: Option<f32>) -> Candidate {
+    Candidate {
+        model,
+        color,
+        distance,
+        always: false,
+    }
+}
+
 #[test]
 fn outlined_keeps_one_of_each_model_in_a_fixed_order() {
-    let a = [1.0, 0.0, 0.0, 1.0];
-    let b = [0.0, 1.0, 0.0, 1.0];
-    let o = outlined(vec![(0x30, a), (0x10, b), (0x30, b), (0, a)]);
-    assert_eq!(o, vec![(0x10, b), (0x30, a)]);
-    let many = (1..=100u32).map(|m| (m, a)).collect();
+    let o = outlined(vec![
+        at(0x30, A, None),
+        at(0x10, B, None),
+        at(0x30, B, None),
+        at(0, A, None),
+    ]);
+    assert_eq!(o, vec![(0x10, B), (0x30, A)]);
+    let many = (1..=100u32).map(|m| at(m, A, None)).collect();
     assert_eq!(outlined(many).len(), MAX_OUTLINED);
+}
+
+#[test]
+fn the_nearest_are_kept_and_none_too_far() {
+    let mut found: Vec<Candidate> = (1..=40u32)
+        .map(|m| at(m, A, Some(m as f32 * 3.0)))
+        .collect();
+    found.reverse();
+    let o: Vec<u32> = outlined(found).iter().map(|(m, _)| *m).collect();
+    assert_eq!(o, (1..=MAX_OUTLINED as u32).collect::<Vec<_>>());
+    let far = outlined(vec![at(1, A, Some(MAX_DISTANCE + 1.0)), at(2, A, Some(5.0))]);
+    assert_eq!(far, vec![(2, A)]);
+    // Of the same model, the nearest's colour.
+    assert_eq!(
+        outlined(vec![at(7, A, Some(30.0)), at(7, B, Some(10.0))]),
+        vec![(7, B)]
+    );
+}
+
+#[test]
+fn the_target_is_kept_however_far_and_unknown_distances_come_last() {
+    let mut found: Vec<Candidate> = (1..=40u32).map(|m| at(m, A, Some(5.0))).collect();
+    found.push(Candidate {
+        model: 999,
+        color: B,
+        distance: None,
+        always: true,
+    });
+    found.push(at(500, A, None));
+    let o = outlined(found);
+    assert!(o.contains(&(999, B)));
+    assert!(!o.iter().any(|(m, _)| *m == 500));
+    assert_eq!(o.len(), MAX_OUTLINED);
 }

@@ -75,6 +75,21 @@ fn known_client() -> bool {
     })
 }
 
+/// The camera's near plane, just before its field of view (+0x38), if the
+/// client is the one these addresses are for and it reads as one. Read,
+/// never written: the units' outline (ring.rs) needs it to turn yards into
+/// depth.
+pub fn near_plane() -> Option<f32> {
+    if !known_client() {
+        return None;
+    }
+    let frame = mem::u32_at(WORLD_FRAME).filter(|&p| p != 0)?;
+    let camera = mem::u32_at(frame.wrapping_add(CAMERA)).filter(|&p| p != 0)?;
+    let near = f32::from_bits(mem::u32_at(camera.wrapping_add(NEAR_PLANE))?);
+    (near.is_finite() && near > 0.01 && near < 10.0).then_some(near)
+}
+const NEAR_PLANE: u32 = 0x38;
+
 /// The camera now and the field of view it holds, if both read.
 fn camera_now() -> Option<(u32, f32)> {
     let frame = mem::u32_at(WORLD_FRAME).filter(|&p| p != 0)?;

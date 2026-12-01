@@ -176,6 +176,7 @@
           ./src/atlas.rs
           ./src/batch.rs
           ./src/pick.rs
+          ./src/ps.rs
           ./src/glyph.rs
           ./src/coverage.rs
           ./src/fov.rs
