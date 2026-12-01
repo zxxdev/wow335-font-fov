@@ -15,8 +15,8 @@
 //!
 //! Nothing of the client's code is patched: DrawIndexedPrimitive and
 //! EndScene are entries in the device's copied vtable (lib.rs), and the
-//! interface's first vertex shader is seen from the hook phi.rs already
-//! has. Nothing of the client's memory is written. The stack is this
+//! vertex shader set is seen from the hook phi.rs already has; the ring
+//! goes in at the interface's first draw (`interface_begins`). Nothing of the client's memory is written. The stack is this
 //! thread's own and is read directly; so are the batch contexts, once the
 //! system has said their memory is readable (`context_fields`); the rest
 //! of the client's heap through ReadProcessMemory (mem.rs). The client's own functions
@@ -132,6 +132,12 @@ fn known_client() -> bool {
 static ON: AtomicBool = AtomicBool::new(false);
 /// The interface's vertex shader: the last one set when a frame ends.
 static UI_VS: AtomicUsize = AtomicUsize::new(0);
+/// The vertex shader set now (from phi's hook).
+static VS: AtomicUsize = AtomicUsize::new(0);
+/// Whether this frame's draws are timed: one frame in TIME_EVERY, so that
+/// the clock is not read twice a draw on every frame.
+static TIMED: AtomicBool = AtomicBool::new(false);
+const TIME_EVERY: u32 = 8;
 
 struct Pick {
     /// The models to outline and their colours.
@@ -152,13 +158,34 @@ struct Pick {
 struct Stats {
     since: Option<Instant>,
     frames: u32,
-    probed: u64,
-    stamped: u64,
-    /// Time in the draws (finding the model, stamping), in composing, and
-    /// in looking for what to outline.
-    draws: Duration,
+    /// Time in composing, and in looking for what to outline (the longest
+    /// look too: one frame pays for it).
     compose: Duration,
     scan: Duration,
+    longest_scan: Duration,
+}
+
+/// The draws' counts, kept by the game's thread that makes them (and that
+/// reads them, from Present): no lock at each draw.
+#[derive(Clone, Copy, Default)]
+struct DrawStats {
+    probed: u64,
+    stamped: u64,
+    /// Over the timed frames only.
+    timed_frames: u32,
+    timed: Duration,
+}
+
+thread_local! {
+    static DRAWS: std::cell::Cell<DrawStats> = const {
+        std::cell::Cell::new(DrawStats {
+            probed: 0,
+            stamped: 0,
+            timed_frames: 0,
+            timed: Duration::ZERO,
+        })
+    };
+    static FINDER: std::cell::RefCell<Finder> = const { std::cell::RefCell::new(Finder::new()) };
 }
 
 fn pick() -> MutexGuard<'static, Pick> {
@@ -176,11 +203,6 @@ fn pick() -> MutexGuard<'static, Pick> {
     })
     .lock()
     .unwrap_or_else(|e| e.into_inner())
-}
-
-fn finder() -> MutexGuard<'static, Finder> {
-    static F: Mutex<Finder> = Mutex::new(Finder::new());
-    F.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 pub fn hooks() -> [(usize, usize); 2] {
@@ -394,6 +416,16 @@ pub fn tick() {
     let mut p = pick();
     if ON.load(Relaxed) {
         p.stats.frames += 1;
+        // The frame that ends here was timed or not; the next one is if
+        // its number comes round.
+        if TIMED.load(Relaxed) {
+            DRAWS.with(|d| {
+                let mut s = d.get();
+                s.timed_frames += 1;
+                d.set(s);
+            });
+        }
+        TIMED.store(p.stats.frames.is_multiple_of(TIME_EVERY), Relaxed);
     }
     if p.last_scan.is_some_and(|t| t.elapsed() < SCAN_EVERY) {
         return;
@@ -403,7 +435,9 @@ pub fn tick() {
     p.readable.clear();
     let t = Instant::now();
     let targets = scan(mode, &mut p);
-    p.stats.scan += t.elapsed();
+    let took = t.elapsed();
+    p.stats.scan += took;
+    p.stats.longest_scan = p.stats.longest_scan.max(took);
     let was = p.targets.len();
     if targets != p.targets {
         p.targets = targets;
@@ -427,16 +461,34 @@ pub fn tick() {
         if since.elapsed() >= LOG_EVERY {
             let frames = s.frames.max(1) as f64;
             let us = |d: Duration| d.as_secs_f64() * 1e6 / frames;
+            let d = DRAWS.with(|d| d.replace(DrawStats::default()));
+            let draws_us = d.timed.as_secs_f64() * 1e6 / d.timed_frames.max(1) as f64;
+            let c = ring::take_diag();
             log(&format!(
                 "unit_outline: {now} outlined; a frame: {:.0} draws asked, {:.1} stamped; \
-                 us a frame: {:.0} in the draws, {:.0} composing, {:.0} looking; \
-                 stack searched to {} words",
-                s.probed as f64 / frames,
-                s.stamped as f64 / frames,
-                us(s.draws),
+                 us a frame: {draws_us:.0} in the draws, {:.0} composing, {:.0} looking \
+                 (the longest look {:.1} ms); stack searched to {} words",
+                d.probed as f64 / frames,
+                d.stamped as f64 / frames,
                 us(s.compose),
                 us(s.scan),
-                finder().limit(),
+                s.longest_scan.as_secs_f64() * 1e3,
+                FINDER.with(|f| f.borrow().limit()),
+            ));
+            log(&format!(
+                "unit_outline: composed {} times when the interface began, {} at the frame's \
+                 end; {} stamps came after it; {} times asked while drawing elsewhere; {} \
+                 without a depth buffer; last viewport {}x{} z {}..{}, the world's max z {}",
+                c.at_interface,
+                c.at_end,
+                c.late_stamps,
+                c.elsewhere,
+                c.without_depth,
+                c.viewport.0,
+                c.viewport.1,
+                c.viewport.2,
+                c.viewport.3,
+                c.world_max_z,
             ));
             *s = Stats::default();
         }
@@ -541,7 +593,7 @@ fn context_fields(p: &mut Pick, ctx: u32) -> Option<(u32, u32)> {
 /// The colour to stamp this draw in, if it is an outlined model's.
 fn draw_color() -> Option<[f32; 4]> {
     let (words, sp) = stack_above()?;
-    let ctx = finder().find(words, sp)?;
+    let ctx = FINDER.with(|f| f.borrow_mut().find(words, sp))?;
     let mut p = pick();
     let (entry, model) = context_fields(&mut p, ctx)?;
     if model == 0 {
@@ -579,7 +631,12 @@ unsafe extern "system" fn draw_indexed_primitive(
     let f: unsafe extern "system" fn(Ptr, u32, i32, u32, u32, u32, u32) -> HRESULT =
         unsafe { std::mem::transmute(dev_orig(ring::DRAW_INDEXED_PRIMITIVE)) };
     if ON.load(Relaxed) {
-        let t = Instant::now();
+        let t = TIMED.load(Relaxed).then(Instant::now);
+        if ring::pending() && interface_begins(dev) {
+            let c = Instant::now();
+            unsafe { ring::compose(dev, false) };
+            pick().stats.compose += c.elapsed();
+        }
         let stamped = draw_color().is_some_and(|c| unsafe {
             ring::stamp(
                 dev,
@@ -592,10 +649,15 @@ unsafe extern "system" fn draw_indexed_primitive(
                 &c,
             )
         });
-        let mut p = pick();
-        p.stats.probed += 1;
-        p.stats.stamped += stamped as u64;
-        p.stats.draws += t.elapsed();
+        DRAWS.with(|d| {
+            let mut s = d.get();
+            s.probed += 1;
+            s.stamped += stamped as u64;
+            if let Some(t) = t {
+                s.timed += t.elapsed();
+            }
+            d.set(s);
+        });
     }
     unsafe {
         f(
@@ -639,14 +701,21 @@ unsafe extern "system" fn end_scene(dev: Ptr) -> HRESULT {
     unsafe { f(dev) }
 }
 
-/// From phi's SetVertexShader hook, before the call: the interface is about
-/// to draw, so the world is done and the ring goes in under it.
-pub fn before_vertex_shader(dev: Ptr, vs: Ptr) {
-    if ON.load(Relaxed) && !vs.is_null() && vs as usize == UI_VS.load(Relaxed) {
-        let t = Instant::now();
-        unsafe { ring::compose(dev) };
-        pick().stats.compose += t.elapsed();
-    }
+/// From phi's SetVertexShader hook: the shader set now.
+pub fn vertex_shader_set(vs: Ptr) {
+    VS.store(vs as usize, Relaxed);
+}
+
+/// Whether this draw is the interface's first: the interface's vertex
+/// shader, and no depth test. The shader alone is not enough: the client
+/// draws its target's selection circle on the ground with it too, in the
+/// middle of the world, and where that falls among the units depends on
+/// where the camera looks (seen in the game: with a target, the outline
+/// went away looking one way only). The circle is tested against the
+/// depth buffer; the interface is not.
+fn interface_begins(dev: Ptr) -> bool {
+    let vs = VS.load(Relaxed);
+    vs != 0 && vs == UI_VS.load(Relaxed) && unsafe { ring::depth_test_off(dev) }
 }
 
 /// From phi's Reset hook, before the reset.

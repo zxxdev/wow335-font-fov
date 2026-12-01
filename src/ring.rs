@@ -38,7 +38,7 @@
 
 use std::ffi::c_void;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 use crate::{HRESULT, Ptr, dev_orig, log, ps};
 
@@ -168,6 +168,53 @@ static NEAR: AtomicU32 = AtomicU32::new(0);
 
 pub fn set_near(near: f32) {
     NEAR.store(near.to_bits(), Relaxed);
+}
+
+/// Stamped this frame and not composed yet: read at each draw, so a flag
+/// of its own rather than the frame's lock.
+static PENDING: AtomicBool = AtomicBool::new(false);
+
+pub fn pending() -> bool {
+    PENDING.load(Relaxed)
+}
+
+/// What composing did, over a stretch of frames, for the log (units.rs).
+#[derive(Clone, Copy, Default)]
+pub struct Diag {
+    /// Composed when the interface began, and at the end of the frame
+    /// because it never seemed to.
+    pub at_interface: u32,
+    pub at_end: u32,
+    /// Stamps after the ring was composed: those units had no outline.
+    pub late_stamps: u32,
+    /// Asked to compose while drawing into something else than the back
+    /// buffer (a texture of the client's), so not composed then.
+    pub elsewhere: u32,
+    /// Composed with no depth buffer bound: through walls.
+    pub without_depth: u32,
+    /// The viewport when last composed: width, height, min and max z; and
+    /// the world's max z, from the first stamp.
+    pub viewport: (u32, u32, f32, f32),
+    pub world_max_z: f32,
+}
+
+static DIAG: Mutex<Diag> = Mutex::new(Diag {
+    at_interface: 0,
+    at_end: 0,
+    late_stamps: 0,
+    elsewhere: 0,
+    without_depth: 0,
+    viewport: (0, 0, 0.0, 0.0),
+    world_max_z: 0.0,
+});
+
+fn diag() -> std::sync::MutexGuard<'static, Diag> {
+    DIAG.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The counts so far, which start again.
+pub fn take_diag() -> Diag {
+    std::mem::take(&mut *diag())
 }
 
 /// D3DVIEWPORT9.
@@ -510,10 +557,16 @@ pub unsafe fn stamp(
             }
         };
     }
+    if f.composed {
+        // Drawn after the interface began: the ring is already in.
+        diag().late_stamps += 1;
+        return false;
+    }
     let first = !f.stamped;
     let vp = unsafe { get_viewport(dev) };
     if first {
         f.world = vp;
+        diag().world_max_z = vp.max_z;
     }
     let Made::Ready(r) = &f.made else {
         return false;
@@ -590,7 +643,26 @@ pub unsafe fn stamp(
         }
     }
     f.stamped = true;
+    PENDING.store(true, Relaxed);
     true
+}
+
+/// Whether draws are tested against the depth buffer now.
+pub unsafe fn depth_test_off(dev: Ptr) -> bool {
+    const CMP_ALWAYS: u32 = 8;
+    unsafe { get_rs(dev, RS_ZENABLE) == 0 || get_rs(dev, RS_ZFUNC) == CMP_ALWAYS }
+}
+
+/// Whether `rt` is the swap chain's back buffer, which the world and the
+/// interface are drawn into.
+unsafe fn is_back_buffer(dev: Ptr, rt: usize) -> bool {
+    let mut bb = 0usize;
+    let r = unsafe {
+        dev!(GET_BACK_BUFFER, fn(u32, u32, u32, *mut usize) -> HRESULT)(dev, 0, 0, 0, &mut bb)
+    };
+    let same = r >= 0 && bb != 0 && bb == rt;
+    unsafe { release(bb) };
+    same
 }
 
 /// A full-screen quad, shifted by (dx, dy) pixels: XYZRHW and one UV.
@@ -672,17 +744,40 @@ unsafe fn full_screen(dev: Ptr, tex: usize, linear: bool) {
 
 /// Compose the ring over the scene, if anything was stamped this frame
 /// and it has not been composed yet.
-pub unsafe fn compose(dev: Ptr) {
+///
+/// `at_end` from EndScene, when the interface never seemed to begin. Only
+/// into the back buffer: asked while the client draws into a texture of
+/// its own, it waits for a later chance.
+pub unsafe fn compose(dev: Ptr, at_end: bool) {
     let mut f = frame();
     if !f.stamped || f.composed {
         return;
     }
-    f.composed = true;
     let world = f.world;
     let Made::Ready(r) = &f.made else {
         return;
     };
     let (w, h) = (r.w, r.h);
+    let rt = unsafe { get_rt(dev) };
+    if !unsafe { is_back_buffer(dev, rt) } {
+        unsafe { release(rt) };
+        diag().elsewhere += 1;
+        return;
+    }
+    let ds = unsafe { get_ds(dev) };
+    let vp = unsafe { get_viewport(dev) };
+    {
+        let mut d = diag();
+        if at_end {
+            d.at_end += 1;
+        } else {
+            d.at_interface += 1;
+        }
+        if ds == 0 {
+            d.without_depth += 1;
+        }
+        d.viewport = (vp.w, vp.h, vp.min_z, vp.max_z);
+    }
     let occludes = r.occludes();
     unsafe {
         let capture: unsafe extern "system" fn(usize) -> HRESULT =
@@ -690,9 +785,6 @@ pub unsafe fn compose(dev: Ptr) {
         let apply: unsafe extern "system" fn(usize) -> HRESULT =
             std::mem::transmute(method(r.block, STATE_BLOCK_APPLY));
         capture(r.block);
-        let vp = get_viewport(dev);
-        let rt = get_rt(dev);
-        let ds = get_ds(dev);
 
         // Down to the screen's size, averaging each 2x2 block.
         set_rt(dev, r.mask.surf);
@@ -762,12 +854,15 @@ pub unsafe fn compose(dev: Ptr) {
         release(ds);
         apply(r.block);
     }
+    f.composed = true;
+    PENDING.store(false, Relaxed);
 }
 
 /// The end of a frame (EndScene): compose if the interface never came,
 /// then start the next frame's mask afresh.
 pub unsafe fn end_frame(dev: Ptr) {
-    unsafe { compose(dev) };
+    unsafe { compose(dev, true) };
+    PENDING.store(false, Relaxed);
     let mut f = frame();
     f.stamped = false;
     f.composed = false;
