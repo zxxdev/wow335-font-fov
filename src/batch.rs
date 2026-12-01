@@ -98,11 +98,7 @@ impl Finder {
         let first = self.last.is_none();
         self.last = Some(i);
         let want = (2 * i).max(MIN_WORDS);
-        self.limit = if first {
-            want
-        } else {
-            self.limit.max(want)
-        };
+        self.limit = if first { want } else { self.limit.max(want) };
         Some(c)
     }
 }

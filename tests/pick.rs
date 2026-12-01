@@ -145,7 +145,13 @@ fn attacking_is_red_and_a_quest_yellow() {
     let quest = color(Kind::Quest);
     assert!(red[0] > 0.9 && red[1] < 0.2);
     assert!(quest[0] > 0.9 && quest[1] > 0.8 && quest[2] < 0.2);
-    for k in [Kind::Me, Kind::AttacksMe, Kind::Quest, Kind::Friendly, Kind::Other] {
+    for k in [
+        Kind::Me,
+        Kind::AttacksMe,
+        Kind::Quest,
+        Kind::Friendly,
+        Kind::Other,
+    ] {
         assert_eq!(color(k)[3], 1.0);
     }
 }

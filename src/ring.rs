@@ -107,9 +107,9 @@ const PS_FLAT: [u32; 5] = [0xffff0200, 0x02000001, 0x800f0800, 0xa0e40000, 0x000
 /// mov oC0, c0. The pixel is dropped inside the shader, so what is kept is
 /// solid: a mask with soft alpha would ring every gradient of a texture.
 const PS_CUTOUT: [u32; 18] = [
-    0xffff0200, 0x0200001f, 0x90000000, 0xa00f0800, 0x03000042, 0x800f0000, 0xb0e40000,
-    0xa0e40800, 0x03000003, 0x800f0001, 0x80ff0000, 0xa0000001, 0x01000041, 0x800f0001,
-    0x02000001, 0x800f0800, 0xa0e40000, 0x0000ffff,
+    0xffff0200, 0x0200001f, 0x90000000, 0xa00f0800, 0x03000042, 0x800f0000, 0xb0e40000, 0xa0e40800,
+    0x03000003, 0x800f0001, 0x80ff0000, 0xa0000001, 0x01000041, 0x800f0001, 0x02000001, 0x800f0800,
+    0xa0e40000, 0x0000ffff,
 ];
 
 /// A filled disc of offsets, by distance: the first 4 are a radius of 1
@@ -288,7 +288,10 @@ unsafe fn clear(dev: Ptr) {
 unsafe fn render_target(dev: Ptr, w: u32, h: u32) -> Option<Target> {
     let mut tex = 0usize;
     let r = unsafe {
-        dev!(CREATE_TEXTURE, fn(u32, u32, u32, u32, u32, u32, *mut usize, *mut c_void) -> HRESULT)(
+        dev!(
+            CREATE_TEXTURE,
+            fn(u32, u32, u32, u32, u32, u32, *mut usize, *mut c_void) -> HRESULT
+        )(
             dev,
             w,
             h,
@@ -317,7 +320,11 @@ unsafe fn render_target(dev: Ptr, w: u32, h: u32) -> Option<Target> {
 unsafe fn pixel_shader(dev: Ptr, code: &[u32]) -> usize {
     let mut ps = 0usize;
     let r = unsafe {
-        dev!(CREATE_PIXEL_SHADER, fn(*const u32, *mut usize) -> HRESULT)(dev, code.as_ptr(), &mut ps)
+        dev!(CREATE_PIXEL_SHADER, fn(*const u32, *mut usize) -> HRESULT)(
+            dev,
+            code.as_ptr(),
+            &mut ps,
+        )
     };
     if r < 0 { 0 } else { ps }
 }
@@ -349,9 +356,7 @@ unsafe fn make(dev: Ptr) -> Option<Res> {
     let mask = unsafe { render_target(dev, w, h) };
     let ring = unsafe { render_target(dev, w, h) };
     let mut block = 0usize;
-    unsafe {
-        dev!(CREATE_STATE_BLOCK, fn(u32, *mut usize) -> HRESULT)(dev, SBT_ALL, &mut block)
-    };
+    unsafe { dev!(CREATE_STATE_BLOCK, fn(u32, *mut usize) -> HRESULT)(dev, SBT_ALL, &mut block) };
     let res = Res {
         w,
         h,
@@ -362,12 +367,8 @@ unsafe fn make(dev: Ptr) -> Option<Res> {
         ring: ring.unwrap_or(Target { tex: 0, surf: 0 }),
         block,
     };
-    let complete = flat != 0
-        && cutout != 0
-        && big.is_some()
-        && mask.is_some()
-        && ring.is_some()
-        && block != 0;
+    let complete =
+        flat != 0 && cutout != 0 && big.is_some() && mask.is_some() && ring.is_some() && block != 0;
     if !complete {
         unsafe { free(&res) };
         return None;
@@ -472,7 +473,10 @@ pub unsafe fn stamp(
         set_c(dev, 0, color.as_ptr(), 1);
         set_c(dev, 1, c1.as_ptr(), 1);
         dev!(SET_PIXEL_SHADER, fn(usize) -> HRESULT)(dev, if cut { r.cutout } else { r.flat });
-        dev!(DRAW_INDEXED_PRIMITIVE, fn(u32, i32, u32, u32, u32, u32) -> HRESULT)(
+        dev!(
+            DRAW_INDEXED_PRIMITIVE,
+            fn(u32, i32, u32, u32, u32, u32) -> HRESULT
+        )(
             dev,
             ty,
             base_vertex,

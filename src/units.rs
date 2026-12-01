@@ -82,7 +82,9 @@ const CODE: [(u32, &[u8]); 6] = [
     // mov edi,[ebp+8].
     (
         REACTION,
-        &[0x55, 0x8b, 0xec, 0x83, 0xec, 0x10, 0x53, 0x57, 0x8b, 0x7d, 0x08],
+        &[
+            0x55, 0x8b, 0xec, 0x83, 0xec, 0x10, 0x53, 0x57, 0x8b, 0x7d, 0x08,
+        ],
     ),
 ];
 const GET_OBJECT: u32 = 0x004d_4db0;
@@ -483,7 +485,9 @@ unsafe extern "system" fn end_scene(dev: Ptr) -> HRESULT {
         let mut vs = 0usize;
         if unsafe { get(dev, &mut vs) } >= 0 && vs != 0 {
             if UI_VS.swap(vs, Relaxed) != vs {
-                log(&format!("unit_outline: the interface's vertex shader is {vs:#x}"));
+                log(&format!(
+                    "unit_outline: the interface's vertex shader is {vs:#x}"
+                ));
             }
             // GetVertexShader added a reference.
             let release: unsafe extern "system" fn(usize) -> u32 =
