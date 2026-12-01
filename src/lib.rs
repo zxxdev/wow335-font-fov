@@ -18,6 +18,7 @@
 
 #[allow(dead_code)]
 mod atlas;
+mod batch;
 mod below;
 mod cache;
 mod camera;
@@ -39,6 +40,7 @@ mod settings;
 mod texture;
 mod trace;
 mod union;
+mod units;
 mod v2;
 
 use std::ffi::c_void;
@@ -561,6 +563,7 @@ unsafe extern "system" fn present(
         *const c_void,
     ) -> HRESULT = unsafe { std::mem::transmute(dev_orig(DEV_PRESENT)) };
     camera::tick();
+    units::tick();
     trace::before_present();
     let r = unsafe { f(dev, src, dst, wnd, dirty) };
     trace::after_present();
@@ -614,6 +617,7 @@ unsafe fn hook_device(dev: Ptr) {
         .as_slice(),
         &phi::hooks(),
         &cursor::hooks(),
+        &units::hooks(),
     ]
     .concat();
     if !unsafe { DEVICE.adopt(dev, DEV_VTABLE, &hooks) } {

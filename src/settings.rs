@@ -41,7 +41,11 @@ pub static WORDS: Knob = Knob::new("words", 1.0);
 /// client's own. Read at each frame, so the camera follows a change at once.
 pub static FOV: Knob = Knob::new("fov", 0.0);
 
-const KNOBS: [&Knob; 5] = [&GAMMA, &OUTLINE, &V2, &WORDS, &FOV];
+/// The units' outline (units.rs): 0 off, 1 on. For now it only probes,
+/// into the log, which draws are which unit's; nothing is drawn.
+pub static UNIT_OUTLINE: Knob = Knob::new("unit_outline", 0.0);
+
+const KNOBS: [&Knob; 6] = [&GAMMA, &OUTLINE, &V2, &WORDS, &FOV, &UNIT_OUTLINE];
 /// Those the cells' encoding depends on (v2 bakes the gamma and the
 /// outline into its cover bytes).
 const ENCODING: [&Knob; 3] = [&GAMMA, &V2, &OUTLINE];

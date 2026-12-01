@@ -2,6 +2,8 @@
 
 #[path = "../src/atlas.rs"]
 mod atlas;
+#[path = "../src/batch.rs"]
+mod batch;
 #[path = "../src/coverage.rs"]
 mod coverage;
 #[path = "../src/fov.rs"]
@@ -22,6 +24,9 @@ mod shapes;
 
 #[cfg(test)]
 mod atlas_tests;
+#[cfg(test)]
+#[path = "batch.rs"]
+mod batch_tests;
 #[cfg(test)]
 #[path = "fov.rs"]
 mod fov_tests;
