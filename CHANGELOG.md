@@ -3,7 +3,10 @@
 What a player would notice, newest first. The release notes are cut from
 here.
 
-## Unreleased
+## 0.3.0-fov.1
+
+First release of this repository: mightsleep's wow-font-d3d9 as it stands
+after 0.2.0, plus the camera's field of view.
 
 - `fov` in `wow-font-d3d9.ini` sets the camera's field of view, from 20
   to 175 degrees, and follows a change with the game running; 0 (the
