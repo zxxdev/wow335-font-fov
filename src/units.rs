@@ -505,7 +505,10 @@ pub fn tick() {
             changed = true;
         }
     }
-    if !changed && p.last_scan.is_some_and(|t| t.elapsed() < SCAN_EVERY) {
+    let scan_now = changed || p.last_scan.is_none_or(|t| t.elapsed() >= SCAN_EVERY);
+    // The frame after a look searches the stack wider (batch::Finder).
+    FINDER.with(|f| f.borrow_mut().widen(scan_now));
+    if !scan_now {
         return;
     }
     p.last_scan = Some(Instant::now());
@@ -517,10 +520,11 @@ pub fn tick() {
     p.stats.scan += took;
     p.stats.longest_scan = p.stats.longest_scan.max(took);
     let was = p.targets.len();
-    if targets != p.targets {
-        p.targets = targets;
-        p.owners.clear();
-    }
+    p.targets = targets;
+    // Asked again at every look: a model freed and another made at its
+    // address (a weapon changed, a creature gone and one come) must not
+    // keep the old one's answer.
+    p.owners.clear();
     let now = p.targets.len();
     if (was == 0) != (now == 0) {
         log(&format!(

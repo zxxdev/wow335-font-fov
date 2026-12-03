@@ -62,9 +62,15 @@ pub const MIN_WORDS: usize = 128;
 /// last is tried first; failing that, the stack is searched only to twice
 /// the deepest it has been found at. Most draws are not in a batch at all,
 /// and for them it is the length of that search that costs.
+///
+/// A frame deeper than the limit would never be found, since the limit
+/// only grows on a find within it; so now and then (`widen`, one frame
+/// each time units.rs looks for what to outline) a miss searches at least
+/// FIRST_WORDS again, and a deeper find there grows the limit.
 pub struct Finder {
     last: Option<usize>,
     limit: usize,
+    wide: bool,
 }
 
 impl Default for Finder {
@@ -78,6 +84,7 @@ impl Finder {
         Finder {
             last: None,
             limit: FIRST_WORDS,
+            wide: false,
         }
     }
 
@@ -86,11 +93,21 @@ impl Finder {
         self.limit
     }
 
+    /// While on, a miss searches at least FIRST_WORDS, past the limit.
+    pub fn widen(&mut self, on: bool) {
+        self.wide = on;
+    }
+
     pub fn find(&mut self, words: &[u32], sp: u32) -> Option<u32> {
         if let Some(c) = self.last.and_then(|i| frame_at(words, sp, i)) {
             return Some(c);
         }
-        let n = words.len().min(self.limit);
+        let reach = if self.wide {
+            self.limit.max(FIRST_WORDS)
+        } else {
+            self.limit
+        };
+        let n = words.len().min(reach);
         let (i, c) = scan(&words[..n], sp)?;
         // The frame's saved ebp has to lie inside what was searched, so a
         // frame near the limit is only found once the limit has grown past

@@ -35,8 +35,10 @@
 //! log says so once.
 //!
 //! Every call goes to the device's own methods (not through our hooks),
-//! and the client's state is put back as it was: render states one by one
-//! around a stamp, a state block around the composition.
+//! and the client's state is put back as it was: around a stamp, the
+//! render states it sets one by one, the render target, depth buffer,
+//! viewport, scissor rectangle, pixel shader and its constants c0-c1; a
+//! state block around the composition.
 
 use std::ffi::c_void;
 use std::sync::Mutex;
@@ -68,6 +70,9 @@ const CREATE_PIXEL_SHADER: usize = 106;
 const SET_PIXEL_SHADER: usize = 107;
 const GET_PIXEL_SHADER: usize = 108;
 const SET_PS_CONSTANT_F: usize = 109;
+const GET_PS_CONSTANT_F: usize = 110;
+const SET_SCISSOR_RECT: usize = 75;
+const GET_SCISSOR_RECT: usize = 76;
 // Other interfaces.
 const RELEASE: usize = 2;
 const TEXTURE_GET_SURFACE_LEVEL: usize = 18;
@@ -558,6 +563,14 @@ pub unsafe fn stamp(
     let ds = unsafe { get_ds(dev) };
     let mut ps = 0usize;
     unsafe { dev!(GET_PIXEL_SHADER, fn(*mut usize) -> HRESULT)(dev, &mut ps) };
+    // The pixel shader constants the stamp sets (c0, c1), and the scissor
+    // rectangle, which setting a render target resets to the whole target.
+    let mut consts = [0f32; 8];
+    let mut scissor = [0i32; 4];
+    unsafe {
+        dev!(GET_PS_CONSTANT_F, fn(u32, *mut f32, u32) -> HRESULT)(dev, 0, consts.as_mut_ptr(), 2);
+        dev!(GET_SCISSOR_RECT, fn(*mut i32) -> HRESULT)(dev, scissor.as_mut_ptr());
+    }
 
     // The world's viewport at twice the size, with its own depth range: the
     // depth we keep is then the depth the client's buffer holds there.
@@ -614,6 +627,8 @@ pub unsafe fn stamp(
         release(rt);
         release(ds);
         set_viewport(dev, &vp);
+        dev!(SET_SCISSOR_RECT, fn(*const i32) -> HRESULT)(dev, scissor.as_ptr());
+        set_c(dev, 0, consts.as_ptr(), 2);
         for (&s, &v) in STAMP_STATES.iter().zip(&saved) {
             set_rs(dev, s, v);
         }

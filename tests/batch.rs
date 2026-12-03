@@ -106,6 +106,27 @@ fn a_frame_past_the_limit_is_missed_and_a_deeper_one_grows_it() {
     assert_eq!(f.limit(), 300);
 }
 
+#[test]
+fn a_frame_past_the_limit_is_found_once_the_search_is_widened() {
+    let mut f = Finder::new();
+    // The first find comes down a shallow path: the limit drops to the minimum.
+    assert_eq!(f.find(&stack(4096, 20, addr(60), CTX), SP), Some(CTX));
+    assert_eq!(f.limit(), MIN_WORDS);
+    let deep = stack(4096, 300, addr(350), CTX);
+    assert_eq!(f.find(&deep, SP), None);
+    // A widened frame searches FIRST_WORDS: found, and the limit grows to it.
+    f.widen(true);
+    assert_eq!(f.find(&deep, SP), Some(CTX));
+    assert_eq!(f.limit(), 600);
+    // Narrow again, both paths are found within the limit.
+    f.widen(false);
+    assert_eq!(f.find(&stack(4096, 20, addr(60), CTX), SP), Some(CTX));
+    assert_eq!(f.find(&deep, SP), Some(CTX));
+    // Never past FIRST_WORDS, widened or not.
+    f.widen(true);
+    assert_eq!(f.find(&stack(4096, 2000, addr(2050), CTX), SP), None);
+}
+
 /// Parents as a list of (model, parent).
 fn parents(list: &'static [(u32, u32)]) -> impl Fn(u32) -> Option<u32> {
     move |m| list.iter().find(|(c, _)| *c == m).map(|(_, p)| *p)
