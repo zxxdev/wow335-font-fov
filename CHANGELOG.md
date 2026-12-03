@@ -3,6 +3,25 @@
 What a player would notice, newest first. The release notes are cut from
 here.
 
+## Unreleased
+
+- `unit_outline` in `wow-font-d3d9.ini` draws a thin glow around units,
+  as retail's Outline Mode does: 1 quest objectives (the living
+  creatures a quest in your log still wants, the 16 nearest within 80
+  yards, in yellow), 2 those and the unit under the mouse, 3 those and
+  the target too. The mouse's and the target's take the colour of the
+  client's target frame and start bright, then settle. Walls and trees
+  in front of a unit hide its outline. Only on the 12340 client, which
+  is checked first.
+- Off by default. With 0 when the game starts, none of it is hooked and
+  turning it on takes a restart; the log says so. When on, it reads the
+  client's object list and quest log and calls four of the client's own
+  functions (see the README); it writes nothing into the client's
+  memory.
+- With nothing to outline it costs one flag read a draw, so it can stay
+  on for a character that never quests. While something is outlined,
+  the log says what it costs every 30 s.
+
 ## 0.3.0-fov.1
 
 First release of this repository: mightsleep's wow-font-d3d9 as it stands

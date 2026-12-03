@@ -370,6 +370,10 @@ unsafe extern "system" fn set_vertex_shader(dev: Ptr, vs: Ptr) -> HRESULT {
     let f: unsafe extern "system" fn(Ptr, Ptr) -> HRESULT =
         unsafe { std::mem::transmute(dev_orig(DEV_SET_VERTEX_SHADER)) };
     let r = unsafe { f(dev, vs) };
+    // The units' outline knows the interface by its shader (units.rs).
+    if !RECORDING.load(Relaxed) {
+        crate::units::vertex_shader_set(vs);
+    }
     if !RECORDING.load(Relaxed) {
         VS_OK.store(VS3.has(vs), Relaxed);
         emit(dev);
@@ -425,6 +429,7 @@ unsafe extern "system" fn reset(dev: Ptr, params: Ptr) -> HRESULT {
     let f: unsafe extern "system" fn(Ptr, Ptr) -> HRESULT =
         unsafe { std::mem::transmute(dev_orig(DEV_RESET)) };
     crate::trace::reset();
+    crate::units::reset();
     let r = unsafe { f(dev, params) };
     log(&format!("Reset -> {:#x}; present: {}", r, unsafe {
         crate::present_params(params)

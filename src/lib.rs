@@ -18,6 +18,7 @@
 
 #[allow(dead_code)]
 mod atlas;
+mod batch;
 mod below;
 mod cache;
 mod camera;
@@ -34,11 +35,15 @@ mod mem;
 mod mpq;
 mod payload;
 mod phi;
+mod pick;
+mod ps;
 mod record;
+mod ring;
 mod settings;
 mod texture;
 mod trace;
 mod union;
+mod units;
 mod v2;
 
 use std::ffi::c_void;
@@ -561,6 +566,7 @@ unsafe extern "system" fn present(
         *const c_void,
     ) -> HRESULT = unsafe { std::mem::transmute(dev_orig(DEV_PRESENT)) };
     camera::tick();
+    units::tick();
     trace::before_present();
     let r = unsafe { f(dev, src, dst, wnd, dirty) };
     trace::after_present();
@@ -606,6 +612,9 @@ unsafe extern "system" fn create_device(
 
 unsafe fn hook_device(dev: Ptr) {
     trace::init();
+    // The ini before the hooks: with unit_outline at 0, the outline's are
+    // not even installed (units.rs).
+    settings::watch();
     let hooks = [
         [
             (DEV_CREATE_TEXTURE, create_texture as *const () as usize),
@@ -614,6 +623,7 @@ unsafe fn hook_device(dev: Ptr) {
         .as_slice(),
         &phi::hooks(),
         &cursor::hooks(),
+        &units::hooks(),
     ]
     .concat();
     if !unsafe { DEVICE.adopt(dev, DEV_VTABLE, &hooks) } {
@@ -624,7 +634,6 @@ unsafe fn hook_device(dev: Ptr) {
     if trace::enabled() {
         trace::device(dev);
     }
-    settings::watch();
     // The client's fonts from its MPQs before their first glyph (fontfile).
     std::thread::spawn(fontfile::preload);
     v2::device(dev);
