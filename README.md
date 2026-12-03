@@ -82,7 +82,8 @@ the game starts (with 0, none of it is even hooked): it walks the
 client's object list, reads your quest log, and calls four of the
 client's own functions from the game's thread (see
 [below](#unit-outline)). It still patches no code and writes nothing
-into the client's memory, and it draws nothing through walls; but
+into the client's memory, and it draws nothing through walls (unless
+the graphics driver lacks the INTZ format, see below); but
 reading and calling the client like that is what bots do too, so if you
 worry about your server's anti-cheat, leave it at 0.
 
@@ -192,7 +193,8 @@ start bright and settle over 0.9 s (mouse) or 0.32 s (target), the
 fade times of retail's settings; a quest objective under the mouse stays
 yellow. Of the quest objectives, the 16 nearest within 80 yards are
 outlined. Walls, trees and anything else in front of the unit hide its
-outline; nothing shows through.
+outline (with the INTZ depth format, which current drivers and DXVK
+have; see [what is wrong with it](#what-is-wrong-with-it)).
 
 With nothing to outline (no quest in the log, none of their creatures
 around, nothing under the mouse) it costs one flag read a draw, so it can
@@ -281,9 +283,8 @@ The unit outline, known and not fixed:
   used only when the player's own reads as a place in the world, and
   without it the 16 are not the nearest.
 - It costs CPU time at every draw of the world while something is
-  outlined: in one session, before the last changes to the glow, about
-  a quarter of a millisecond a frame in the draws and a twentieth
-  composing. The log says what it costs every 30 s.
+  outlined. The log says how much every 30 s; it has not been measured
+  with this version.
 
 Unknown ones are likelier than not. Open an
 [issue](https://github.com/zxxdev/wow335-font-fov/issues) with

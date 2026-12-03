@@ -80,7 +80,10 @@ frame's colour (2).
 ## Consequences
 
 - Each indexed draw searches the stack while something is outlined: up
-  to 16 KiB the first time, then from where the frame was last found.
+  to 4 KiB until a frame is found, then where it was last found, and
+  failing that to twice the deepest it has been found at; the frame
+  after each look for what to outline searches 4 KiB again, so a deeper
+  path is not missed for good.
   With nothing to outline a draw reads one flag. With `unit_outline` at
   0 when the game starts, the two hooks are not installed at all, and
   turning it on needs a restart.
