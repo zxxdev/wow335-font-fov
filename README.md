@@ -186,6 +186,14 @@ gets one, with retail's choices:
 | 2     | those, and the unit under the mouse (retail's default) |
 | 3     | those, the unit under the mouse and your target |
 
+<p align="center">
+  <img alt="In-game screenshot of WoW 3.3.5a: two Kobold Vermin, both quest objectives, each drawn with a thin yellow outline around its model." src="docs/outline.png" width="560">
+</p>
+
+Two creatures a quest still wants, outlined in yellow, while the outline
+was being written. A 1:1 crop, not scaled; the white arc is another
+addon's.
+
 The unit under the mouse and the target take the colour the client's
 own target frame gives them (red, yellow, green, blue for a friendly
 player not flagged for PvP, grey once tapped by someone else). They
