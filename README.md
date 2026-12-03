@@ -1,8 +1,9 @@
 <h1 align="center">wow335-font-fov</h1>
-<p align="center">Sharp vector text and a wider camera for WoW 3.3.5a, in one <code>d3d9.dll</code>. Experimental.</p>
+<p align="center">Sharp vector text, a wider camera and outlined units for WoW 3.3.5a, in one <code>d3d9.dll</code>. Experimental.</p>
 <p align="center">
   <a href="#install">install</a> ·
   <a href="#camera-field-of-view">field of view</a> ·
+  <a href="#unit-outline">unit outline</a> ·
   <a href="#will-it-get-me-banned">bans</a> ·
   <a href="#what-is-wrong-with-it">what is wrong with it</a> ·
   <a href="docs/internals.md">internals</a> ·
@@ -18,9 +19,11 @@
 
 > **Based on [wow-font-d3d9](https://github.com/mightsleep/wow-font-d3d9)
 > by mightsleep**, whose history this repository carries unchanged. It
-> adds one thing: the camera's field of view, set from the same ini
-> ([below](#camera-field-of-view)). Everything about the text is
-> mightsleep's work; where this README says "I", it quotes them.
+> adds two things, both set from the same ini and both off unless asked
+> for: the camera's field of view ([below](#camera-field-of-view)) and
+> an outline around units, after retail's Outline Mode
+> ([below](#unit-outline)). Everything about the text is mightsleep's
+> work; where this README says "I", it quotes them.
 
 A proxy `d3d9.dll` for the World of Warcraft 3.3.5a client (build 12340).
 The client rasterises each glyph once into a small bitmap and draws text
@@ -51,6 +54,8 @@ behaves like one. I play with it daily all the same.
   the whole Windows test matrix. CI adds Windows Server 2022 and 2025
   without a GPU, where the DLL has to load and Direct3D has to take the
   shader; nobody looks at a pixel there.
+- The unit outline, on one machine only: Windows 11, an RTX 3070, DXVK
+  3.2.0 loaded below the proxy as `d3d9_real.dll`.
 - Nowhere else. The MSVC build is untested, and any client build other
   than 12340 is unsupported: the proxy reads the client's structures at
   fixed offsets.
@@ -71,6 +76,15 @@ is a sample of one. I see no reason why it should happen:
   the camera's field of view (see [below](#camera-field-of-view)).
 - It opens no sockets, and writes files only next to Wow.exe (a log, a
   cache, see below).
+
+The unit outline goes further, and only if `unit_outline` is not 0 when
+the game starts (with 0, none of it is even hooked): it walks the
+client's object list, reads your quest log, and calls four of the
+client's own functions from the game's thread (see
+[below](#unit-outline)). It still patches no code and writes nothing
+into the client's memory, and it draws nothing through walls; but
+reading and calling the client like that is what bots do too, so if you
+worry about your server's anti-cheat, leave it at 0.
 
 What it cannot hide is that it is a DLL in the game folder, so it shows
 in the process's module list. Private servers run anti-cheat (Warden)
@@ -123,6 +137,7 @@ place.
 | `v2`      | 1       | 0: the client's bitmaps for every font, as without the proxy |
 | `words`   | 1       | 0: magnified text reads the bands, not the texel words; 2: the words' path in colour |
 | `fov`     | 0       | the camera's field of view in degrees, 20 to 175; 0 leaves the client's own ([below](#camera-field-of-view)) |
+| `unit_outline` | 0  | 0 off; 1 quest objectives; 2 those and the unit under the mouse; 3 those and the target too ([below](#unit-outline)). Read when the game starts: from 0 to on takes a restart |
 
 Environment variables:
 
@@ -156,6 +171,61 @@ the same value; still, if your server's anti-cheat minds memory writes,
 leave `fov = 0`. Do not set it here and in another tool
 (Transmorpher, TweakWoW2) at the same time: each would put its value
 back over the other's.
+
+## Unit outline
+
+A thin glow around units, as retail's Outline Mode draws it since
+Warlords of Draenor. `unit_outline` in `wow-font-d3d9.ini` picks what
+gets one, with retail's choices:
+
+| value | outlined |
+|-------|----------|
+| 0     | nothing; the outline's hooks are not even installed (the default) |
+| 1     | quest objectives: living creatures a quest in your log still wants, in yellow |
+| 2     | those, and the unit under the mouse (retail's default) |
+| 3     | those, the unit under the mouse and your target |
+
+The unit under the mouse and the target take the colour the client's
+own target frame gives them (red, yellow, green, blue for a friendly
+player not flagged for PvP, grey once tapped by someone else). They
+start bright and settle over 0.9 s (mouse) or 0.32 s (target), the
+fade times of retail's settings; a quest objective under the mouse stays
+yellow. Of the quest objectives, the 16 nearest within 80 yards are
+outlined. Walls, trees and anything else in front of the unit hide its
+outline; nothing shows through.
+
+With nothing to outline (no quest in the log, none of their creatures
+around, nothing under the mouse) it costs one flag read a draw, so it can
+stay on for a character that never quests. Between 1, 2 and 3 the ini
+can change with the game running; to 0 and back, too, once it was on at
+the start. If it was 0 when the game started, the log says to restart.
+
+How it does it:
+
+1. **What to outline**, four times a second and at once when the mouse
+   or the target changes. It walks the client's object list, reads which
+   quests are open in your log, and asks the client's own function behind
+   the quest lines in its tooltips (`0x5e2370`) whether a quest wants a
+   creature, once per kind until the log changes. The colours come from
+   the function behind the target frame's (`0x521bf0`). The player's GUID
+   (`0x4d3790`) and an object from a GUID (`0x4d4db0`) are the other two
+   functions called.
+2. **Which draws are a unit's.** At each indexed draw it looks up its own
+   thread's stack for the frame of the client's model-batch function
+   (`0x8203b0`, called from one place only), which holds the model being
+   drawn. Weapons and mounts are found by their parent model.
+3. **Stamp.** Such a draw is drawn once more into a mask of the proxy's
+   own, at twice the screen's size, with its depth kept beside it.
+4. **Compose**, once a frame, just before the interface is drawn: the
+   mask is brought down to the screen, spread into a thin glow outside the
+   silhouette, and drawn over the scene against the client's own depth
+   buffer, so what stands in front of the unit hides it. By then
+   everything is in the depth buffer; when the unit itself was drawn, it
+   often was not yet.
+
+Before any of it the code it relies on is compared with build 12340's;
+on any other client the setting does nothing and the log says so. Why it
+is done this way and not by patching the client: [ADR 2](docs/adr/0002-unit-outline.md).
 
 ## What is wrong with it
 
@@ -194,6 +264,26 @@ Known, and not fixed:
   the client stand-ins for its textures (Northlight does) leaves every
   font unknown and the text the client's. I tried it once; the first is
   solved, the second is not.
+
+The unit outline, known and not fixed:
+
+- Only creatures a quest wants killed are quest objectives: the
+  client's function answers for those. Objects to click in the world,
+  and creatures that only drop a quest's item, get no outline.
+- The outline is drawn 3 yards nearer than the unit, so that the ground
+  and the grass at its feet do not cut it into specks. Something thinner
+  than that standing right in front of the unit does not hide it.
+- Without the INTZ depth format (a vendor format; current drivers and
+  DXVK have it) it is drawn without depth, through walls, and the log
+  says so once.
+- The 16 nearest are told by a position at `+0x798` in each unit, which
+  bots for this build read but the client's code was not seen to; it is
+  used only when the player's own reads as a place in the world, and
+  without it the 16 are not the nearest.
+- It costs CPU time at every draw of the world while something is
+  outlined: in one session, before the last changes to the glow, about
+  a quarter of a millisecond a frame in the draws and a twentieth
+  composing. The log says what it costs every 30 s.
 
 Unknown ones are likelier than not. Open an
 [issue](https://github.com/zxxdev/wow335-font-fov/issues) with
@@ -247,6 +337,13 @@ how [Transmorpher](https://github.com/Kirazul/Transmorpher) sets it; the
 code here is written anew and was checked against the 12340 client's
 own instructions (see `src/camera.rs`).
 
+The unit outline follows retail's Outline Mode (its modes, colours and
+fade times) and the approach of WarcraftXL's
+[wxl-unit-outline](https://github.com/WarcraftXL-Extensions/wxl-unit-outline)
+(GPL-3.0): stamp the batches of the outlined models into a mask and
+spread it. Its code is not used here; wxl-unit-outline detours the
+client's code, and this finds the same model from the stack instead.
+
 The client's structure layouts follow [whoa](https://github.com/whoahq/whoa)
 and [squall](https://github.com/whoahq/squall), corrected where a dump of
 the client disagreed. The MPQ reader follows StormLib's and Ladislav
@@ -256,5 +353,6 @@ by [miniz_oxide](https://github.com/Frommi/miniz_oxide).
 
 ## License
 
-Copyright 2026 mightsleep; the field of view, copyright 2026 zxxdev.
+Copyright 2026 mightsleep; the field of view and the unit outline,
+copyright 2026 zxxdev.
 GPL-3.0-or-later; see `LICENSE`.
