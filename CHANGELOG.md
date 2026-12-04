@@ -3,7 +3,7 @@
 What a player would notice, newest first. The release notes are cut from
 here.
 
-## Unreleased
+## 0.4.0-fov.1
 
 - `unit_outline` in `wow-font-d3d9.ini` draws a thin glow around units,
   as retail's Outline Mode does: 1 quest objectives (the living
