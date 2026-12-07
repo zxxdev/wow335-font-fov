@@ -144,23 +144,27 @@ fn write_log(msg: &str, wait: bool) {
                 let _ = std::fs::rename(from, to);
             }
         }
-        let path = logfile::join(&folder, logfile::NAME);
         // Runs append, so the last ones are there to send. A log past
         // LOG_MAX starts again and the old one stays beside it as .old
         // (the one before that goes): two files of a size to attach,
         // however long the DLL has been in the folder.
-        if std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_MAX) {
-            let old = format!("{}.old", path);
-            let _ = std::fs::remove_file(&old);
-            let _ = std::fs::rename(&path, &old);
-        }
-        Mutex::new(
+        let open = |path: String| {
+            if std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_MAX) {
+                let old = format!("{}.old", path);
+                let _ = std::fs::remove_file(&old);
+                let _ = std::fs::rename(&path, &old);
+            }
             std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(path)
-                .ok(),
-        )
+                .ok()
+        };
+        // A Logs folder that cannot be written to (read-only, permissions)
+        // falls back to next to Wow.exe, as before.
+        let file = open(logfile::join(&folder, logfile::NAME))
+            .or_else(|| (folder != exe_dir()).then(|| open(beside_exe(logfile::NAME)))?);
+        Mutex::new(file)
     });
     // UTC time of day, to the millisecond: lines from different runs and
     // other tools line up.
