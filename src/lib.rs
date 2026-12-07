@@ -7,7 +7,8 @@
 //! decoder (phi, draw).
 //!
 //! Hooks point an object at a patched copy of its class's vtable (Class);
-//! no code anywhere is patched. Log: wow-font-d3d9.log next to Wow.exe.
+//! no code anywhere is patched. Log: wow-font-d3d9.log in Logs next to
+//! Wow.exe, or next to Wow.exe without that folder (logfile).
 //! WOW_FONT_D3D9_CURSOR=1 adds the one hook outside Direct3D 9, a window
 //! procedure (cursor).
 //!
@@ -31,6 +32,7 @@ mod fonts;
 mod fov;
 #[allow(dead_code)]
 mod glyph;
+mod logfile;
 mod mem;
 mod mpq;
 mod payload;
@@ -131,7 +133,18 @@ fn log_nowait(msg: &str) {
 fn write_log(msg: &str, wait: bool) {
     static F: OnceLock<Mutex<Option<std::fs::File>>> = OnceLock::new();
     let f = F.get_or_init(|| {
-        let path = beside_exe("wow-font-d3d9.log");
+        // The client's Logs folder when there is one (logfile.rs). A log
+        // an earlier version left next to Wow.exe, and its .old, move in
+        // the first time; a failed move leaves them where they are.
+        let exists = |p: &str| std::path::Path::new(p).exists();
+        let folder = logfile::folder(exe_dir(), |p| std::path::Path::new(p).is_dir());
+        let old_name = format!("{}.old", logfile::NAME);
+        for name in [logfile::NAME, old_name.as_str()] {
+            if let Some((from, to)) = logfile::move_old(exe_dir(), &folder, name, exists) {
+                let _ = std::fs::rename(from, to);
+            }
+        }
+        let path = logfile::join(&folder, logfile::NAME);
         // Runs append, so the last ones are there to send. A log past
         // LOG_MAX starts again and the old one stays beside it as .old
         // (the one before that goes): two files of a size to attach,
