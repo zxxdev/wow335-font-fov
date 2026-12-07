@@ -3,6 +3,13 @@
 What a player would notice, newest first. The release notes are cut from
 here.
 
+## Unreleased
+
+- The log, `wow-font-d3d9.log`, goes in the `Logs` folder next to
+  `Wow.exe`, with the client's own logs. Without that folder it stays
+  next to `Wow.exe`, as before. A log left next to `Wow.exe` by an
+  earlier version, and its `.old`, move into `Logs` the first time.
+
 ## 0.4.0-fov.1
 
 - `unit_outline` in `wow-font-d3d9.ini` draws a thin glow around units,

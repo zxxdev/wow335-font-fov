@@ -75,7 +75,8 @@ is a sample of one. I see no reason why it should happen:
   vtable pointers, and, only while `fov` in the ini is not 0, one float:
   the camera's field of view (see [below](#camera-field-of-view)).
 - It opens no sockets, and writes files only next to Wow.exe (a log, a
-  cache, see below).
+  cache, see below) and in its `Logs` folder (the log, when that folder
+  is there).
 
 The unit outline goes further, and only if `unit_outline` is not 0 when
 the game starts (with 0, none of it is even hooked): it walks the
@@ -98,9 +99,12 @@ it forward calls and do nothing else.
 1. Download `d3d9.dll` from the
    [latest release](https://github.com/zxxdev/wow335-font-fov/releases/latest).
 2. Copy it next to `Wow.exe`.
-3. Start the game. A `wow-font-d3d9.log` next to `Wow.exe` says the proxy
-   loaded. Runs append to it; past 2 MiB it starts again and the
-   old one is kept as `wow-font-d3d9.log.old`.
+3. Start the game. A `wow-font-d3d9.log` says the proxy loaded. It goes
+   in the `Logs` folder next to `Wow.exe`, where the client keeps its own
+   logs, or next to `Wow.exe` if there is no such folder (none is
+   created); one left next to `Wow.exe` by an earlier version moves into
+   `Logs` the first time. Runs append to it; past 2 MiB it starts again
+   and the old one is kept as `wow-font-d3d9.log.old`.
 
 The proxy loads the real `d3d9.dll` from the system directory. If you
 already have a `d3d9.dll` in the game folder (DXVK, ReShade), rename it
