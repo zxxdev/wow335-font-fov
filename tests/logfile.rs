@@ -8,7 +8,10 @@ const LOGS: &str = "C:\\Games\\WoW\\Logs";
 #[test]
 fn a_logs_folder_next_to_the_exe_takes_the_log() {
     assert_eq!(folder(EXE, |p| p == LOGS), LOGS);
-    assert_eq!(join(&folder(EXE, |p| p == LOGS), NAME), format!("{LOGS}\\{NAME}"));
+    assert_eq!(
+        join(&folder(EXE, |p| p == LOGS), NAME),
+        format!("{LOGS}\\{NAME}")
+    );
 }
 
 #[test]
@@ -38,7 +41,10 @@ fn an_unknown_exe_folder_keeps_the_working_directory() {
 fn an_old_log_next_to_the_exe_moves_in_once() {
     let old = format!("{EXE}\\{NAME}");
     let new = format!("{LOGS}\\{NAME}");
-    assert_eq!(move_old(EXE, LOGS, NAME, |p| p == old), Some((old.clone(), new.clone())));
+    assert_eq!(
+        move_old(EXE, LOGS, NAME, |p| p == old),
+        Some((old.clone(), new.clone()))
+    );
     // One already in Logs: both stay where they are.
     assert_eq!(move_old(EXE, LOGS, NAME, |p| p == old || p == new), None);
     // Nothing next to the exe: nothing to move.
