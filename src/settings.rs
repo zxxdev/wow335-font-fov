@@ -46,10 +46,10 @@ pub static FOV: Knob = Knob::new("fov", 0.0);
 /// target too. Idle with nothing to outline, so it can stay on.
 pub static UNIT_OUTLINE: Knob = Knob::new("unit_outline", 0.0);
 
-/// Portraits at 128x128 (portraits.rs): 0 off, 1 on. The one setting that
-/// changes the client's code. Read when the game starts: a change takes a
-/// restart.
-pub static HD_PORTRAITS: Knob = Knob::new("hd_portraits", 0.0);
+/// Unit portraits' side in texels (portraits.rs): 128, 256 or 512; 0 (or
+/// anything else) the client's 64. The one setting that changes the
+/// client's code. Read when the game starts: a change takes a restart.
+pub static PORTRAIT_SIZE: Knob = Knob::new("portrait_size", 0.0);
 
 const KNOBS: [&Knob; 7] = [
     &GAMMA,
@@ -58,7 +58,7 @@ const KNOBS: [&Knob; 7] = [
     &WORDS,
     &FOV,
     &UNIT_OUTLINE,
-    &HD_PORTRAITS,
+    &PORTRAIT_SIZE,
 ];
 /// Those the cells' encoding depends on (v2 bakes the gamma and the
 /// outline into its cover bytes).
