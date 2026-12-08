@@ -49,7 +49,11 @@ fn the_settings_that_ask_for_a_size() {
 fn the_client_s_calls_land_where_its_disassembly_says() {
     // The rel32 in build 12340's bytes, read back with the same arithmetic
     // the writes use: a mistake in one would show in the other.
-    for (p, to) in [(&CALL_A, TARGET_A), (&CALL_B, TARGET_B), (&CALL_MASK, TARGET_MASK)] {
+    for (p, to) in [
+        (&CALL_A, TARGET_A),
+        (&CALL_B, TARGET_B),
+        (&CALL_MASK, TARGET_MASK),
+    ] {
         let f = p.field as usize;
         let rel = u32::from_le_bytes(p.code[f..f + 4].try_into().unwrap());
         assert_eq!(rel, rel32(p.at + p.field - 1, to));
@@ -195,6 +199,9 @@ fn the_disk_s_edge_is_a_texel_wide_all_round() {
         let area = m.iter().map(|&a| a as f32 / 255.0).sum::<f32>();
         let r = s as f32 / 2.0;
         let want = std::f32::consts::PI * r * r;
-        assert!((area - want).abs() < 2.0 * std::f32::consts::PI * r, "{area} {want}");
+        assert!(
+            (area - want).abs() < 2.0 * std::f32::consts::PI * r,
+            "{area} {want}"
+        );
     }
 }
