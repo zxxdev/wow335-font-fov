@@ -184,6 +184,7 @@
           ./src/union.rs
           ./src/record.rs
           ./src/ports.rs
+          ./src/portrait.rs
           ./shaders/decoder.ps3
         ];
       };
