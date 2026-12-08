@@ -5,6 +5,12 @@ here.
 
 ## Unreleased
 
+- `hd_portraits = 1` in `wow-font-d3d9.ini` draws unit portraits at
+  128x128 instead of 64x64, as the "HD128" patches of Wow.exe do, with
+  an unpatched Wow.exe. Off by default and read when the game starts.
+  Unlike everything else here it changes the client's code (four
+  places, checked against build 12340's first; see the README), so
+  leave it at 0 if anti-cheat worries you.
 - The log, `wow-font-d3d9.log`, goes in the `Logs` folder next to
   `Wow.exe`, with the client's own logs. Without that folder it stays
   next to `Wow.exe`, as before. A log left next to `Wow.exe` by an
