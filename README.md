@@ -65,7 +65,8 @@ behaves like one. I play with it daily all the same.
 I play with it on Warmane daily and have not been banned (yet), which
 is a sample of one. I see no reason why it should happen:
 
-- It patches no code, in Wow.exe, in the real `d3d9.dll` or anywhere. It
+- It patches no code, in Wow.exe, in the real `d3d9.dll` or anywhere,
+  unless you turn on `hd_portraits` (see [below](#hd-portraits)). It
   forwards every call and hooks Direct3D objects by pointing them at a
   patched copy of their vtable. Nothing outside Direct3D 9 is hooked,
   unless you ask for the cursor fix below, which puts a window
@@ -143,6 +144,7 @@ place.
 | `words`   | 1       | 0: magnified text reads the bands, not the texel words; 2: the words' path in colour |
 | `fov`     | 0       | the camera's field of view in degrees, 20 to 175; 0 leaves the client's own ([below](#camera-field-of-view)) |
 | `unit_outline` | 0  | 0 off; 1 quest objectives; 2 those and the unit under the mouse; 3 those and the target too ([below](#unit-outline)). Read when the game starts: from 0 to on takes a restart |
+| `hd_portraits` | 0  | 1: unit portraits at 128x128 instead of 64x64; changes four places of the client's code ([below](#hd-portraits)). Read when the game starts: a change takes a restart |
 
 Environment variables:
 
@@ -176,6 +178,26 @@ the same value; still, if your server's anti-cheat minds memory writes,
 leave `fov = 0`. Do not set it here and in another tool
 (Transmorpher, TweakWoW2) at the same time: each would put its value
 back over the other's.
+
+## HD portraits
+
+`hd_portraits = 1` in `wow-font-d3d9.ini` has the client draw unit
+portraits (what `SetPortraitTexture` draws for addons, among them) at
+128x128 instead of 64x64, as the Wow.exe patches known as "HD128" do,
+without a patched Wow.exe. It is read once, when the game starts.
+
+It does what those patches do, in memory: the two places that hold the
+size 64 get 128, and the two calls that pass it as arguments go through
+two small functions of the proxy that pass 128 and then jump on to the
+client's own. Before writing anything it compares all four places with
+build 12340's code; on any difference, another client or a Wow.exe that
+already carries such a patch, it writes nothing and the log says where.
+
+This is the one setting that changes the client's code, and code is
+what anti-cheat looks at. If your server's anti-cheat worries you,
+leave `hd_portraits = 0`: then none of it is read or written. Do not
+use it with a Wow.exe patched for HD portraits: the proxy leaves that
+one alone, so the setting does nothing there.
 
 ## Unit outline
 
