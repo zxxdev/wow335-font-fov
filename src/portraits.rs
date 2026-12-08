@@ -107,7 +107,9 @@ pub fn install() {
                 for &(at, b) in before[..i].iter().rev() {
                     put(at, b);
                 }
-                log(&format!("hd_portraits: {at:#x} would not open for writing; left off"));
+                log(&format!(
+                    "hd_portraits: {at:#x} would not open for writing; left off"
+                ));
                 return;
             }
         }
