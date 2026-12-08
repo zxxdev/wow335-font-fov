@@ -14,6 +14,8 @@ mod glyph;
 mod logfile;
 #[path = "../src/pick.rs"]
 mod pick;
+#[path = "../src/portrait.rs"]
+mod portrait;
 #[path = "../src/ports.rs"]
 mod ports;
 #[path = "../src/ps.rs"]
@@ -44,6 +46,9 @@ mod nonzero;
 #[cfg(test)]
 #[path = "pick.rs"]
 mod pick_tests;
+#[cfg(test)]
+#[path = "portrait.rs"]
+mod portrait_tests;
 #[cfg(test)]
 #[path = "ports.rs"]
 mod ports_tests;
