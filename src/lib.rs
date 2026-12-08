@@ -7,7 +7,9 @@
 //! decoder (phi, draw).
 //!
 //! Hooks point an object at a patched copy of its class's vtable (Class);
-//! no code anywhere is patched. Log: wow-font-d3d9.log in Logs next to
+//! no code anywhere is patched, unless `hd_portraits` in the ini asks for
+//! portraits at 128x128 (portraits, portrait): four places of the
+//! client's code, once. Log: wow-font-d3d9.log in Logs next to
 //! Wow.exe, or next to Wow.exe without that folder (logfile).
 //! WOW_FONT_D3D9_CURSOR=1 adds the one hook outside Direct3D 9, a window
 //! procedure (cursor).
@@ -38,6 +40,8 @@ mod mpq;
 mod payload;
 mod phi;
 mod pick;
+mod portrait;
+mod portraits;
 mod ps;
 mod record;
 mod ring;
@@ -632,6 +636,8 @@ unsafe fn hook_device(dev: Ptr) {
     // The ini before the hooks: with unit_outline at 0, the outline's are
     // not even installed (units.rs).
     settings::watch();
+    // Before anything is drawn, on the game's thread (portraits).
+    portraits::install();
     let hooks = [
         [
             (DEV_CREATE_TEXTURE, create_texture as *const () as usize),
