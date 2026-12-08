@@ -7,9 +7,9 @@
 //! decoder (phi, draw).
 //!
 //! Hooks point an object at a patched copy of its class's vtable (Class);
-//! no code anywhere is patched, unless `hd_portraits` in the ini asks for
-//! portraits at 128x128 (portraits, portrait): four places of the
-//! client's code, once. Log: wow-font-d3d9.log in Logs next to
+//! no code anywhere is patched, unless `portrait_size` in the ini asks for
+//! larger unit portraits (portraits, portrait): four or five places of
+//! the client's code, once. Log: wow-font-d3d9.log in Logs next to
 //! Wow.exe, or next to Wow.exe without that folder (logfile).
 //! WOW_FONT_D3D9_CURSOR=1 adds the one hook outside Direct3D 9, a window
 //! procedure (cursor).
