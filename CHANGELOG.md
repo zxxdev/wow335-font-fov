@@ -3,7 +3,7 @@
 What a player would notice, newest first. The release notes are cut from
 here.
 
-## Unreleased
+## 0.5.0-fov.1
 
 - `portrait_size` in `wow-font-d3d9.ini` draws unit portraits at 128,
   256 or 512 texels a side instead of 64, as the "HD128" patches of
