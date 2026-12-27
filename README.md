@@ -1,3 +1,5 @@
+**English** · [Español](README.es.md)
+
 <h1 align="center">wow335-font-fov</h1>
 <p align="center">Sharp vector text, a wider camera and outlined units for WoW 3.3.5a, in one <code>d3d9.dll</code>. Experimental.</p>
 <p align="center">
